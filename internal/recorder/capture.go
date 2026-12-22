@@ -21,6 +21,11 @@ const (
 	settleTime   = 500 * time.Millisecond // a picture size must hold this long before a clip starts
 )
 
+// shortStart is how long a clip may be and still be replaced when the picture size changes. Nest
+// cameras send a small picture for up to about five seconds, sometimes switching back once, and
+// those scraps would otherwise become clips of their own. Lowered in tests.
+var shortStart = 10 * time.Second
+
 // sizeGate follows the parameter sets of the pictures. The camera starts with a small picture
 // and then switches to its full size, and a file can only hold one size: iPhones freeze when
 // the size changes inside a clip.
@@ -46,38 +51,63 @@ func (g *sizeGate) ready() bool {
 	return g.now-g.since >= uint32(settleTime.Seconds()*mp4.VideoRate)
 }
 
-// capture writes the stream to path as fragmented MP4 until ctx ends, the stream drops or
-// stalls. An error means nothing usable was saved.
-func capture(ctx context.Context, s *nest.Stream, path string) error {
+// capture writes the stream as fragmented MP4 until ctx ends, the stream drops or stalls, and
+// returns the files. There is more than one if the picture size changed well into the recording.
+// name gives the file for a clip that starts so long after the first. An error means that
+// something went wrong with the last file; those returned are still good.
+func capture(ctx context.Context, s *nest.Stream, name func(later time.Duration) string) ([]string, error) {
 	var (
+		path  = name(0)
+		saved []string // finished files
+		short bool     // path holds a short start, kept until something better replaces it
 		file  *os.File
 		out   *mp4.Writer
 		werr  error // disk full, drive unplugged
+		first time.Time
 		start time.Time
 		last  = time.Now()
 
-		video    = rtpmedia.Reorder{MaxWait: lossWait}
-		sound    = rtpmedia.Reorder{MaxWait: lossWait}
-		frames   = rtpmedia.H264{SPS: s.SPS, PPS: s.PPS}
-		vclock   = clock{rate: mp4.VideoRate}
-		aclock   clock
-		sizes    sizeGate
-		asked    bool // a keyframe has been requested for the current size
-		switched bool // the picture size changed during the clip: it ends here
+		video  = rtpmedia.Reorder{MaxWait: lossWait}
+		sound  = rtpmedia.Reorder{MaxWait: lossWait}
+		frames = rtpmedia.H264{SPS: s.SPS, PPS: s.PPS}
+		vclock = clock{rate: mp4.VideoRate}
+		aclock clock
+		sizes  sizeGate
+		asked  bool // a keyframe has been requested for the current size
 	)
 	if s.Audio != nil {
 		aclock.rate = s.Audio.Rate
 	}
 	begin := last
 
+	closeFile := func() error {
+		err := out.Close()
+		if err == nil {
+			err = file.Sync()
+		}
+		err = errors.Join(err, file.Close())
+		file, out = nil, nil
+		return err
+	}
+
 	onFrame := func(at time.Time) func(rtpmedia.Frame) {
 		return func(f rtpmedia.Frame) {
-			if werr != nil || switched {
+			if werr != nil {
 				return
 			}
 			changed := sizes.see(f)
 			if changed {
 				asked = false
+			}
+			if changed && out != nil { // a file holds one size: go on in another
+				length := last.Sub(start)
+				if werr = closeFile(); werr != nil {
+					return
+				}
+				if short = length < shortStart; !short {
+					saved = append(saved, path)
+				}
+				begin = at
 			}
 			if out == nil { // wait for a keyframe of a size that has settled
 				if !f.Key {
@@ -90,14 +120,18 @@ func capture(ctx context.Context, s *nest.Stream, path string) error {
 				if !sizes.ready() {
 					return
 				}
-				if file, werr = os.Create(path); werr != nil {
+				if first.IsZero() {
+					first = at
+				} else if !short {
+					path = name(at.Sub(first))
+				}
+				if file, werr = os.Create(path); werr != nil { // replaces a short start
 					return
 				}
+				short = false
+				vclock, aclock = clock{rate: vclock.rate}, clock{rate: aclock.rate}
 				out = mp4.NewWriter(file, f.SPS, f.PPS, s.Audio)
 				start = at
-			} else if changed {
-				switched = true // the next clip starts with the new size
-				return
 			}
 			last = at
 			werr = out.Video(vclock.at(f.Time, 0), f.Key, f.Data)
@@ -126,7 +160,7 @@ func capture(ctx context.Context, s *nest.Stream, path string) error {
 	defer tick.Stop()
 	var ended error
 loop:
-	for werr == nil && !switched {
+	for werr == nil {
 		select {
 		case <-ctx.Done():
 			ended = ctx.Err()
@@ -151,7 +185,7 @@ loop:
 			}
 		}
 	}
-	for werr == nil && !switched { // what arrived before the end
+	for werr == nil { // what arrived before the end
 		select {
 		case p := <-s.Packets:
 			take(p)
@@ -160,17 +194,20 @@ loop:
 		}
 		break
 	}
-	if file == nil {
-		return errors.Join(werr, ended)
+	switch {
+	case file != nil:
+		if err := closeFile(); werr == nil {
+			werr = err
+		}
+		if werr == nil {
+			saved = append(saved, path)
+		}
+	case short && werr == nil: // the new size never came: better than nothing
+		saved = append(saved, path)
+	case len(saved) == 0:
+		return nil, errors.Join(werr, ended)
 	}
-	defer file.Close()
-	if werr == nil {
-		werr = out.Close()
-	}
-	if werr == nil {
-		werr = file.Sync()
-	}
-	return werr
+	return saved, werr
 }
 
 // clock turns RTP timestamps, which start anywhere and wrap around, into time since the clip began.

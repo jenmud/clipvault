@@ -303,15 +303,29 @@ func (r *Recorder) record(ctx context.Context, cam camera, s *session, at time.T
 		}
 	}()
 
-	part := filepath.Join(dir, at.Local().Format("20060102-150405")+".mp4.part")
-	if err := capture(cctx, stream, part); err != nil {
-		os.Remove(part)
+	name := func(later time.Duration) string {
+		return filepath.Join(dir, at.Add(later).Local().Format("20060102-150405")+".mp4.part")
+	}
+	parts, err := capture(cctx, stream, name)
+	if len(parts) == 0 {
+		os.Remove(name(0))
 		return "", err
 	}
 	r.mu.Lock()
 	trigger := s.trigger
 	r.mu.Unlock()
-	return r.finish(part, trigger)
+	var path string
+	for i, part := range parts {
+		out, ferr := r.finish(part, trigger)
+		if err = errors.Join(err, ferr); ferr != nil {
+			continue
+		}
+		if i < len(parts)-1 {
+			r.log.Info("the picture size changed, so this goes on in another clip", "camera", cam.Name, "path", out)
+		}
+		path = out
+	}
+	return path, err
 }
 
 func (r *Recorder) open(ctx context.Context, cam nest.Camera) (*nest.Stream, error) {
