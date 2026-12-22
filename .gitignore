@@ -34,3 +34,7 @@ go.work.sum
 # .vscode/
 node_modules/
 bin/
+
+# Backups written by scripts/make-env.py and hand edits: they hold secrets
+.env.*
+!.env.example

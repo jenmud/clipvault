@@ -13,17 +13,21 @@ import (
 
 // Seen is a summary of what was found in a clip.
 type Seen struct {
-	State                            int // 0 not looked at yet, 1 done, 2 could not be read
+	State                            int // one of the below
 	People, Faces, Vehicles, Animals int
 }
 
 const (
 	seenNot    = 0
 	seenDone   = 1
-	seenFailed = 2
+	seenFailed = 2 // could not be read
+	seenAgain  = 3 // done, but waiting for a better look; the old finds stay until then
 )
 
-func (s Seen) Done() bool { return s.State == seenDone }
+func (s Seen) Done() bool { return s.State == seenDone || s.State == seenAgain }
+
+// Waiting reports whether the clip is still to be searched, for the first time or again.
+func (s Seen) Waiting() bool { return s.State == seenNot || s.State == seenAgain }
 
 // Filter narrows the library to clips where something was found. The zero value shows everything.
 type Filter string
@@ -120,12 +124,30 @@ func (s *Store) migrateSeen() error {
 			}
 		}
 	}
-	_, err := s.db.Exec(seenSchema + adminSchema + blobSchema)
-	return err
+	if _, err := s.db.Exec(seenSchema + adminSchema + blobSchema + lastIDSchema); err != nil {
+		return err
+	}
+	return s.migrateUsers()
+}
+
+// LookAgain queues every searched clip once more when the search has changed since last time.
+func (s *Store) LookAgain(ctx context.Context, version string) (n int64, err error) {
+	const key = "vision_version"
+	if v, err := s.Setting(ctx, key); err != nil || v == version {
+		return 0, err
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE clips SET seen = ? WHERE seen = ?`, seenAgain, seenDone)
+	if err != nil {
+		return 0, err
+	}
+	if n, err = res.RowsAffected(); err != nil {
+		return 0, err
+	}
+	return n, s.SetSetting(ctx, key, version)
 }
 
 func (s *Store) NextUnseen(ctx context.Context) (vision.Clip, bool, error) {
-	c, err := s.collect(ctx, `SELECT `+clipCols+` FROM clips WHERE seen = 0 ORDER BY recorded_at DESC LIMIT 1`)
+	c, err := s.collect(ctx, `SELECT `+clipCols+` FROM clips WHERE seen IN (?, ?) ORDER BY seen, recorded_at DESC LIMIT 1`, seenNot, seenAgain)
 	if err != nil || len(c) == 0 {
 		return vision.Clip{}, false, err
 	}

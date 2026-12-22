@@ -1,0 +1,11 @@
+# Secrets and recordings must not end up in an image or its build cache.
+.env
+.env.*
+data/
+recordings/
+*.db
+*.db-*
+nest-token.json
+.git
+bin/
+node_modules/

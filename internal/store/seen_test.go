@@ -119,6 +119,19 @@ func TestSeen(t *testing.T) {
 		t.Fatal("not saved")
 	}
 
+	// A better search goes through finished clips once more, but only once.
+	for i, want := range []int64{1, 0} {
+		if n, err := s.LookAgain(ctx, "next"); err != nil || n != want {
+			t.Errorf("look again %d: %d %v", i, n, err)
+		}
+	}
+	if c, _ := s.Get(ctx, c.ID); tracks() != 1 || !c.Seen.Done() || !c.Seen.Waiting() {
+		t.Errorf("what was found before should stay until the new search is done: %+v", c.Seen)
+	}
+	if err := s.SaveSeen(ctx, next("new.mp4"), result(1, true)); err != nil || tracks() != 1 {
+		t.Fatal("not searched again")
+	}
+
 	// However a clip goes, its faces go with it.
 	if err := s.DeleteID(ctx, c.ID); err != nil || tracks() != 0 {
 		t.Errorf("faces outlived the clip: %v", err)

@@ -6,11 +6,12 @@ Records Google Nest cameras when they see something, and shows the clips on a fa
 - **Sees who and what is there**: it finds people, faces, vehicles and animals in every clip and follows them through it, on your own machine
 - Clips grouped by camera, **newest first**, with thumbnails, durations and a quick filter bar
 - **Live**: new recordings slide in without a reload (Datastar server-sent events)
+- **Live view** of each camera, with sound
 - Full-screen player with older/newer stepping (`[` / `]`, `Esc` to close) and download
 - SQLite index kept in sync by a file watcher (fsnotify), plus a periodic re-scan
 - **Tells you when it stops working**: a push message if Google signs it out, a camera goes quiet, the drive is unplugged or the disk fills up
 - **Keep** a clip and nothing deletes it; an optional size limit deletes the oldest of the rest
-- **Password** on everything, videos included
+- **Users and passwords** on everything, videos included
 - **Purge webhook** (`POST /api/webhooks/purge`) to delete clips older than two weeks, called from Gorun
 
 Stack: Go · [Pion](https://github.com/pion/webrtc) for WebRTC · our own pure Go engine for the detection models · SQLite (pure Go) · [templ](https://templ.guide) · [Datastar](https://data-star.dev) · Tailwind CSS v4
@@ -22,9 +23,9 @@ To build it you need Go 1.24+, Node, make, curl, tar and xz. There is no cgo: no
 ```bash
 make deps        # templ CLI, Tailwind (npm) and go.sum
 make             # templ + CSS + detection models (36 MB) and ffmpeg (130 MB), once + build
-cp .env.example .env && $EDITOR .env
+$EDITOR .env      # your settings, one NAME=value per line: see "Configuration"
 set -a; . ./.env; set +a
-./bin/clipvault password  # choose the password, at least 10 characters
+./bin/clipvault password  # creates the user "admin"; at least 10 characters
 ./bin/clipvault           # http://localhost:8090
 ```
 
@@ -39,11 +40,23 @@ set -a; . ./.env; set +a
 
 ## Signing in
 
-One password covers the page and every video, picture and face behind it. `clipvault password` sets or changes it and signs everyone out; run it as the same user and with the same settings as the server. A sign-in lasts 30 days from the last visit. After five wrong tries an address has to wait a minute.
+Everyone signs in with a name and password of their own, for the page and every video, picture and face behind it. An **admin** can also delete and keep clips and manage users; other users watch clips and live video.
 
-- `CLIPVAULT_AUTH=off` turns it off, for use behind a proxy that has its own sign-in.
+`clipvault password` creates the first admin, called `admin`. After that, admins add and remove people under **Users** at the top of the page, and give someone a new password there. Anyone can change their own. The same from the command line, run as the same user and with the same settings as the server:
+
+```bash
+./bin/clipvault user list
+./bin/clipvault user add NAME          # or: user add -admin NAME
+./bin/clipvault user remove NAME       # signs them out at once
+./bin/clipvault password NAME          # a new password; without a name, for "admin"
+```
+
+- The single password of earlier versions becomes the user `admin`; browsers that were signed in stay so.
+- Removing someone, or changing their password, signs them out everywhere. The last admin can't be removed.
+- A sign-in lasts 30 days from the last visit. After five wrong tries an address has to wait a minute.
+- `CLIPVAULT_AUTH=off` turns signing in off, for use behind a proxy that has its own sign-in.
 - The purge webhook has its own token and needs no password.
-- To reach it from outside your home, use a VPN such as Tailscale, or a proxy with HTTPS. Over plain HTTP the password can be read on the way.
+- To reach it from outside your home, use a VPN such as Tailscale, the [Cloudflare tunnel](#docker-and-cloudflare) below, or another proxy with HTTPS. Over plain HTTP the password can be read on the way.
 
 ## Alerts
 
@@ -67,6 +80,7 @@ ClipVault can't tell you that it, or the whole server, is down. For that, put a 
 ## Keeping clips and disk space
 
 - The bookmark button in the player (or `k`) **keeps** a clip. No purge or limit deletes it until you unmark it. The *Kept* filter lists them.
+- The bin button in the player deletes a clip for good, however new it is, after asking once more. Unmark a kept clip first.
 - `CLIPVAULT_MAX_SIZE=200GB` deletes the oldest clips that aren't kept whenever the total goes over. It is off by default, and never deletes clips younger than `CLIPVAULT_MIN_RETENTION`.
 - ClipVault puts a small `.clipvault` file in the recordings folder. If it's missing, the drive is taken to be unplugged: nothing is recorded, deleted or forgotten until it's back. Leave it there, and copy it along if you move the clips.
 
@@ -92,7 +106,7 @@ Going back to `files` is possible at any time: clips in the database still play,
 
 ## People, faces, vehicles and animals
 
-After a clip is saved it is searched in the background, newest first, including clips you already had. The page then shows what was found, can filter on it, and draws boxes that follow each person as the clip plays (`b` turns them off). Faces appear under the player; click one to jump to it.
+After a clip is saved it is searched in the background, newest first, including clips you already had. The page then shows what was found, can filter on it, and draws boxes that follow each person as the clip plays (`b` turns them off). Anything else that moved gets a pink **Movement** box, so you can see what set off the recording. The rest of the picture darkens around it, a strip under the video shows when each thing was in view, and the clip starts just before the first of them. If nothing moves, the player says so: recording starts about 10 seconds after the camera sees something, and by then it may have gone. Faces appear under the player; click one to jump to it.
 
 - It finds faces. It does **not** recognise whose they are.
 - Nothing leaves your machine. Face pictures are kept in ClipVault's database and are deleted with their clip, purges included.
@@ -100,7 +114,7 @@ After a clip is saved it is searched in the background, newest first, including 
 - Small, distant or dark figures can be missed, and mistakes happen. Don't rely on it as an alarm.
 - Each clip is analysed in a separate low-priority process, so it can't hold up or stop a recording.
 - It is fast on Intel and AMD processors with AVX2 (nearly all since 2015). Without it, and on ARM such as a Raspberry Pi, it works but is more than ten times slower; set `CLIPVAULT_VISION=off` there.
-- Boxes aren't drawn in the browser's own full-screen mode.
+- Boxes aren't drawn in the browser's own full-screen mode. On a phone, turn it on its side instead: the picture then fills the screen, boxes included.
 
 `clipvault analyze clip.mp4` prints what it finds as JSON. The two models are run by `internal/nn`, a small pure Go engine that supports just the operations they use. The models are YOLOX (Apache 2.0) and YuNet (MIT) from [OpenCV's model zoo](https://github.com/opencv/opencv_zoo).
 
@@ -133,6 +147,13 @@ If you set up Nest in Home Assistant you already have the Device Access project 
 
 Run these as the same user and with the same settings as the server. The sign-in is kept in `nest-token.json` in the data folder (or in the database, with `CLIPVAULT_STORAGE=database`), readable only by that user.
 
+### If nothing is recorded
+
+Start ClipVault with `CLIPVAULT_DEBUG=1` and walk past a camera. Every event it gets is logged, as `recording` or as `event ignored` with the reason.
+
+- **Nothing at all after `waiting for camera events`:** Google isn't sending events here. In the Device Access Console, check that events are on and use the topic of your subscription. In the Google Home app, check that the camera is set to detect people and motion. Also make sure that no other ClipVault uses the same subscription: each event reaches only one of them.
+- **`message without a camera event`:** the link to Google works, but the camera reports only other things.
+
 ### How recording behaves
 
 - A clip runs until `CLIPVAULT_CLIP_LENGTH` after the last event, up to 4½ minutes; Google's streams end at 5.
@@ -142,6 +163,15 @@ Run these as the same user and with the same settings as the server. The sign-in
 - Clips cut off by a crash are recovered at the next start.
 
 The generated `*_templ.go` files and `internal/web/assets/css/app.css` are committed, so `go build` works without Node or templ. Re-run `make generate` after editing `.templ` files or classes.
+
+## Watching live
+
+The *Watch live* buttons open a camera's picture and sound. The video goes from Google straight to your browser, encrypted, and not through ClipVault, so away from home the browser needs to reach Google as well as ClipVault.
+
+- A camera can take several seconds to answer, battery ones longest.
+- Google ends a session after five minutes. ClipVault extends it while the page is in view; battery cameras refuse that, so press *Watch again*.
+- Watching drains battery cameras, and Google limits how often a camera may be asked for a stream.
+- Older cameras that only offer RTSP can't be watched in a browser. Their buttons are greyed out; clips are recorded as usual.
 
 ## How clips are grouped
 
@@ -158,7 +188,7 @@ Supported: `.mp4 .m4v .mov .webm .mkv`. Files ending `.part`/`.tmp` or starting 
 
 ## Configuration
 
-Flags or environment variables (see `.env.example`):
+Flags or environment variables:
 
 | Env | Default | |
 |---|---|---|
@@ -171,7 +201,8 @@ Flags or environment variables (see `.env.example`):
 | `CLIPVAULT_MIN_RETENTION` | `24h` | purges never touch anything younger |
 | `CLIPVAULT_SETTLE` | `10s` | quiet time before indexing a new file |
 | `CLIPVAULT_RESCAN` | `10m` | full re-scan interval |
-| `CLIPVAULT_AUTH` | `on` | `off` removes the password |
+| `CLIPVAULT_AUTH` | `on` | `off` lets anyone in, as an admin |
+| `CLIPVAULT_TUNNEL_HOST` | | host name of `cloudflared`, trusted to say who a visitor is. `docker-compose.yml` sets it |
 | `CLIPVAULT_MAX_SIZE` | `0` (no limit) | delete the oldest unkept clips above this, e.g. `200GB` |
 | `CLIPVAULT_MIN_FREE` | `5GB` | warn when the disk has less than this left |
 | `CLIPVAULT_QUIET_ALERT` | `48h` | warn when a camera is silent this long; `0` = never |
@@ -225,4 +256,36 @@ The task's check is a dry run, so a night with nothing to delete shows as *uncha
 
 ## Running as a service
 
-`deploy/clipvault.service` is a hardened systemd unit (put settings in `/etc/clipvault.env`; set `User=` to an account that can write to the recordings folder). Or use the `Dockerfile` and mount the recordings at `/recordings` and a volume at `/data`.
+`deploy/clipvault.service` is a hardened systemd unit (put settings in `/etc/clipvault.env`; set `User=` to an account that can write to the recordings folder).
+
+## Docker and Cloudflare
+
+`docker-compose.yml` runs ClipVault and a [Cloudflare tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/) to it. The page is then on the internet at an HTTPS address of yours, with no port open on your router. You need a domain on Cloudflare.
+
+1. In the Cloudflare dashboard, go to **Networking > Tunnels** and create a tunnel. It shows an install command for `cloudflared`; the long code in it, starting with `eyJ`, is the token. Don't run the command: the container does that job.
+2. Add these to `.env`. `CLIPVAULT_RECORDINGS_DIR` and `CLIPVAULT_DATA_DIR` in it must be full paths to folders that exist.
+
+   ```bash
+   CLOUDFLARE_TUNNEL_TOKEN=eyJ...
+   # Only if `id -u` and `id -g` don't say 1000:
+   # CLIPVAULT_UID=1001
+   # CLIPVAULT_GID=1001
+   ```
+
+3. Stop any ClipVault that runs without Docker, or the two will miss each other's events. Then:
+
+   ```bash
+   docker compose build
+   docker compose run --rm --no-deps clipvault password  # only if there is no user yet
+   docker compose up -d
+   ```
+
+4. Back in the dashboard, open the tunnel's **Routes** tab and add a **Published application** with your address and the service URL `http://clipvault:8090`.
+
+- Everything in the data folder carries over, both ways: users, keep marks and the Google sign-in.
+- Other commands work the same way: `docker compose run --rm --no-deps clipvault user list`.
+- On this machine the page is at http://localhost:8090. For the rest of your network set `CLIPVAULT_LISTEN=8090`; Docker opens that port even if ufw blocks it.
+- The tunnel ends at Cloudflare, which could therefore see the pages and clips that pass through. Live video goes from Google to the browser and not through the tunnel.
+- Cloudflare's terms limit serving video through its CDN on plans below Enterprise. They don't mention tunnels, and a few people watching their own clips is little traffic, but it can restrict an account.
+- For a second lock, put a Cloudflare Access application in front of the address.
+- `docker compose logs -f` shows what both are doing. After an update: `docker compose up -d --build`.

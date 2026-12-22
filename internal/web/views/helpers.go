@@ -11,6 +11,11 @@ import (
 	"clipvault/internal/store"
 )
 
+// AssetVersion changes with the scripts and styles, so that browsers don't use old ones after an update.
+var AssetVersion string
+
+func asset(path string) string { return "/assets/" + path + "?v=" + AssetVersion }
+
 type Section struct {
 	Device  store.Device
 	Clips   []store.Clip
@@ -28,8 +33,10 @@ type LibraryVM struct {
 	Vision    bool         // clips are being analysed
 	Camera    string       // camera picked when the page loads
 	Problems  []health.Problem
-	Limit     int64 // most bytes the clips may take up, 0 = no limit
-	Auth      bool  // there is someone to sign out
+	Live      []recorder.LiveCamera
+	Limit     int64  // most bytes the clips may take up, 0 = no limit
+	User      string // who is signed in, "" when sign-in is off
+	Admin     bool
 }
 
 func filterName(f store.Filter) string {
@@ -54,6 +61,8 @@ func keepAction(c store.Clip) string {
 	}
 	return "@post('/clips/" + id(c.ID) + "/keep?on=" + on + "')"
 }
+
+func deleteAction(c store.Clip) string { return "@post('/clips/" + id(c.ID) + "/delete')" }
 
 func storageHint(retention time.Duration, limit int64) string {
 	if limit > 0 {
@@ -124,6 +133,13 @@ func seekTo(d time.Duration) string {
 	return fmt.Sprintf("{const v = document.getElementById('player-video'); v.currentTime = %.2f; v.play()}", max(d.Seconds()-0.5, 0))
 }
 
+// markPlace puts a track on the strip that stands for the whole clip.
+func markPlace(t store.Track, length time.Duration) string {
+	from := min(t.Start.Seconds()/length.Seconds(), 1) * 100
+	to := min(t.End.Seconds()/length.Seconds(), 1) * 100
+	return fmt.Sprintf("left: %.2f%%; width: max(%.2f%%, 6px)", min(from, 99), max(to-from, 0))
+}
+
 func trackStart(t store.Track) time.Duration {
 	if t.HasFace {
 		return t.FaceAt
@@ -136,6 +152,19 @@ func (s Section) Last() *store.Clip {
 		return nil
 	}
 	return &s.Clips[len(s.Clips)-1]
+}
+
+// Browsers keep videos and pictures for a while. The time in the address makes sure that a file
+// is never shown for another one.
+func mediaURL(c store.Clip) string { return "/media/" + id(c.ID) + "?v=" + id(c.ModTime.UnixMilli()) }
+func thumbURL(c store.Clip) string { return "/thumbs/" + id(c.ID) + "?v=" + id(c.ModTime.UnixMilli()) }
+
+// poster is what the player shows until the video starts. Phones may wait for a tap.
+func poster(c store.Clip) string {
+	if c.Thumb == "" {
+		return ""
+	}
+	return thumbURL(c)
 }
 
 func id(n int64) string { return strconv.FormatInt(n, 10) }
@@ -159,7 +188,7 @@ func pick(slug string) string {
 func isActive(slug string) string { return "$device == '" + slug + "'" }
 
 func signals(vm LibraryVM) string {
-	return fmt.Sprintf("{device: '%s', open: false, ver: %d, seen: '%s'}", vm.Camera, vm.Version, vm.Seen)
+	return fmt.Sprintf("{device: '%s', open: false, sure: false, ver: %d, seen: '%s'}", vm.Camera, vm.Version, vm.Seen)
 }
 
 func HumanBytes(n int64) string {

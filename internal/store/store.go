@@ -144,12 +144,25 @@ func (s *Store) collect(ctx context.Context, q string, args ...any) ([]Clip, err
 	return out, rows.Err()
 }
 
+// nextID numbers a new clip. SQLite would hand a deleted clip's number to the next one, and a
+// page left open would then play, or delete, the wrong clip.
+const nextID = `(SELECT MAX(
+	COALESCE((SELECT MAX(id) FROM clips), 0),
+	COALESCE((SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'last_clip'), 0)) + 1)`
+
+const lastIDSchema = `
+CREATE TRIGGER IF NOT EXISTS clip_number_used AFTER DELETE ON clips BEGIN
+	INSERT INTO settings (key, value) VALUES ('last_clip', old.id)
+	ON CONFLICT(key) DO UPDATE SET value = MAX(CAST(value AS INTEGER), old.id);
+END;
+`
+
 // Upsert inserts or updates a clip by path and returns its id.
 func (s *Store) Upsert(ctx context.Context, c Clip) (int64, error) {
 	var id int64
 	err := s.db.QueryRowContext(ctx, `
-		INSERT INTO clips (path, device, filename, size, recorded_at, duration_ms, mod_time, thumb, indexed_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO clips (id, path, device, filename, size, recorded_at, duration_ms, mod_time, thumb, indexed_at)
+		VALUES (`+nextID+`, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(path) DO UPDATE SET
 			device=excluded.device, filename=excluded.filename, size=excluded.size,
 			recorded_at=excluded.recorded_at, duration_ms=excluded.duration_ms,

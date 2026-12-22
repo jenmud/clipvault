@@ -34,13 +34,13 @@ func (s *Server) guard(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		ok, err := s.auth.Valid(r)
+		u, ok, err := s.auth.Who(r)
 		if err != nil {
 			s.fail(w, err)
 			return
 		}
 		if ok {
-			next.ServeHTTP(w, r)
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userKey{}, u)))
 			return
 		}
 		switch {
@@ -56,16 +56,16 @@ func (s *Server) guard(next http.Handler) http.Handler {
 
 func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
 	next := auth.Next(r.URL.Query().Get("next"))
-	if ok, err := s.auth.Valid(r); ok && err == nil || !s.cfg.Auth {
+	if _, ok, err := s.auth.Who(r); ok && err == nil || !s.cfg.Auth {
 		http.Redirect(w, r, next, http.StatusSeeOther)
 		return
 	}
-	set, err := s.auth.HasPassword(r.Context())
+	set, err := s.auth.Ready(r.Context())
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	s.render(w, r, http.StatusOK, views.Login(set, next, ""))
+	s.render(w, r, http.StatusOK, views.Login(set, next, "", ""))
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
@@ -75,18 +75,19 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	next := auth.Next(r.PostForm.Get("next"))
-	token, err := s.auth.Login(r.Context(), auth.From(r), r.PostForm.Get("password"))
+	name := r.PostForm.Get("name")
+	token, err := s.auth.Login(r.Context(), s.auth.From(r), name, r.PostForm.Get("password"))
 	switch {
 	case err == nil:
 		s.auth.SetCookie(w, r, token)
 		http.Redirect(w, r, next, http.StatusSeeOther)
 	case errors.Is(err, auth.ErrNotSet):
-		s.render(w, r, http.StatusForbidden, views.Login(false, next, ""))
+		s.render(w, r, http.StatusForbidden, views.Login(false, next, "", ""))
 	case errors.Is(err, auth.ErrWait):
-		s.render(w, r, http.StatusTooManyRequests, views.Login(true, next, "Too many attempts. Wait a minute, then try again."))
+		s.render(w, r, http.StatusTooManyRequests, views.Login(true, next, name, "Too many attempts. Wait a minute, then try again."))
 	case errors.Is(err, auth.ErrWrong):
-		s.log.Warn("wrong password", "from", auth.From(r))
-		s.render(w, r, http.StatusUnauthorized, views.Login(true, next, "That password isn't right."))
+		s.log.Warn("wrong name or password", "from", s.auth.From(r))
+		s.render(w, r, http.StatusUnauthorized, views.Login(true, next, name, "That name or password isn't right."))
 	default:
 		s.fail(w, err)
 	}
@@ -105,7 +106,7 @@ func (s *Server) signedOut(r *http.Request) bool {
 	if !s.cfg.Auth {
 		return false
 	}
-	ok, err := s.auth.Valid(r)
+	_, ok, err := s.auth.Who(r)
 	return err == nil && !ok
 }
 

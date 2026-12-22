@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"sort"
+	"strings"
 	"time"
 )
 
@@ -71,6 +73,25 @@ func ParseEvent(data []byte) ([]Event, error) {
 	return out, nil
 }
 
+// about names what a message reports, without its contents.
+func about(data []byte) string {
+	var m struct {
+		Update struct {
+			Events map[string]json.RawMessage `json:"events"`
+			Traits map[string]json.RawMessage `json:"traits"`
+		} `json:"resourceUpdate"`
+	}
+	_ = json.Unmarshal(data, &m)
+	var names []string
+	for _, all := range []map[string]json.RawMessage{m.Update.Events, m.Update.Traits} {
+		for n := range all {
+			names = append(names, n)
+		}
+	}
+	sort.Strings(names)
+	return strings.Join(names, " ")
+}
+
 // Pull waits for the next events and acknowledges them. It returns empty when nothing
 // happened for a while, so call it in a loop.
 func (c *Client) Pull(ctx context.Context) ([]Event, error) {
@@ -98,8 +119,12 @@ func (c *Client) Pull(ctx context.Context) ([]Event, error) {
 		if err != nil {
 			continue
 		}
-		if e, err := ParseEvent(b); err == nil {
+		e, err := ParseEvent(b)
+		if err == nil {
 			evs = append(evs, e...)
+		}
+		if len(e) == 0 && c.Log != nil { // so that silence can be told from messages of no use
+			c.Log.Debug("message without a camera event", "about", about(b), "err", err)
 		}
 	}
 	if len(acks) > 0 {

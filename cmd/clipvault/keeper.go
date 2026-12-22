@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"log/slog"
 	"os"
@@ -188,21 +189,24 @@ func testAlert(*slog.Logger) error {
 	return nil
 }
 
-// password asks for a new password and signs everyone out.
-func password(*slog.Logger) error {
+// openUsers opens the database for the commands about users.
+func openUsers() (*store.Store, *auth.Auth, error) {
 	cfg, err := config.Load()
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	if err := os.MkdirAll(cfg.DataDir, 0o755); err != nil {
-		return err
+		return nil, nil, err
 	}
-	file := filepath.Join(cfg.DataDir, "clipvault.db")
-	db, err := store.Open(file)
+	db, err := store.Open(filepath.Join(cfg.DataDir, "clipvault.db"))
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	defer db.Close()
+	return db, auth.New(db), nil
+}
+
+// newPassword asks twice at a terminal, or reads one line of what is piped in.
+func newPassword() (string, error) {
 	in := bufio.NewReader(os.Stdin)
 	st, err := os.Stdin.Stat()
 	typed := err == nil && st.Mode()&os.ModeCharDevice != 0
@@ -219,23 +223,112 @@ func password(*slog.Logger) error {
 		return s, err
 	}
 	pw, err := ask(fmt.Sprintf("New password, at least %d characters: ", auth.MinLength))
+	if err != nil || !typed {
+		return pw, err
+	}
+	again, err := ask("Once more: ")
+	if err == nil && again != pw {
+		err = errors.New("the two don't match; nothing was changed")
+	}
+	return pw, err
+}
+
+// password sets a user's password: clipvault password [NAME]. Without a name it is the first
+// admin's, who is created if need be, so this is also the way back in when nobody can sign in.
+func password(*slog.Logger) error {
+	db, door, err := openUsers()
 	if err != nil {
 		return err
 	}
-	if typed {
-		again, err := ask("Once more: ")
+	defer db.Close()
+	ctx, name := context.Background(), store.FirstUser
+	if flag.NArg() > 0 {
+		name = auth.Name(flag.Arg(0))
+	}
+	_, err = db.User(ctx, name)
+	missing := errors.Is(err, store.ErrNotFound)
+	if missing && flag.NArg() > 0 {
+		return fmt.Errorf("there is no user %q; add one with: clipvault user add NAME", flag.Arg(0))
+	}
+	if err != nil && !missing {
+		return err
+	}
+	pw, err := newPassword()
+	if err != nil {
+		return err
+	}
+	if missing {
+		if err := door.Add(ctx, name, pw, true); err != nil {
+			return err
+		}
+		fmt.Printf("Created the admin %q. Sign in with that name.\n", name)
+		return nil
+	}
+	if err := door.SetPassword(ctx, name, pw); err != nil {
+		return err
+	}
+	fmt.Printf("Password changed for %q, who has been signed out everywhere.\n", name)
+	return nil
+}
+
+// users lists, adds and removes them: clipvault user [list | add [-admin] NAME | remove NAME].
+func users(*slog.Logger) error {
+	db, door, err := openUsers()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	ctx := context.Background()
+	usage := errors.New("use: clipvault user list, clipvault user add [-admin] NAME, or clipvault user remove NAME")
+	switch args := flag.Args(); {
+	case len(args) == 0 || (args[0] == "list" && len(args) == 1):
+		list, err := db.Users(ctx)
 		if err != nil {
 			return err
 		}
-		if again != pw {
-			return errors.New("the two don't match; nothing was changed")
+		for _, u := range list {
+			kind := "can watch"
+			if u.Admin {
+				kind = "admin"
+			}
+			fmt.Printf("%-24s %-10s since %s\n", u.Name, kind, u.Created.Format("2 Jan 2006"))
 		}
+		if len(list) == 0 {
+			fmt.Println("There are no users yet. Create the first admin with: clipvault password")
+		}
+		return nil
+	case args[0] == "add":
+		f := flag.NewFlagSet("user add", flag.ContinueOnError)
+		admin := f.Bool("admin", false, "may delete and keep clips, and manage users")
+		if err := f.Parse(args[1:]); err != nil {
+			return err
+		}
+		if f.NArg() != 1 {
+			return usage
+		}
+		if auth.Name(f.Arg(0)) == "" {
+			return auth.ErrName
+		}
+		pw, err := newPassword()
+		if err != nil {
+			return err
+		}
+		if err := door.Add(ctx, f.Arg(0), pw, *admin); err != nil {
+			return err
+		}
+		fmt.Printf("Added %q.\n", auth.Name(f.Arg(0)))
+		return nil
+	case args[0] == "remove" && len(args) == 2:
+		switch err := db.RemoveUser(ctx, auth.Name(args[1])); {
+		case errors.Is(err, store.ErrNotFound):
+			return fmt.Errorf("there is no user %q", args[1])
+		case err != nil:
+			return err
+		}
+		fmt.Printf("Removed %q, who has been signed out.\n", auth.Name(args[1]))
+		return nil
 	}
-	if err := auth.New(db).SetPassword(context.Background(), pw); err != nil {
-		return err
-	}
-	fmt.Printf("Password set in %s. Everyone has been signed out.\n", file)
-	return nil
+	return usage
 }
 
 func hide(echo string) {

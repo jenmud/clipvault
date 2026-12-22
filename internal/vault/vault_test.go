@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -105,6 +106,29 @@ func TestAddPlayAndLook(t *testing.T) {
 		if done(); !gone(path) {
 			t.Error("local copy left behind")
 		}
+	}
+}
+
+func TestDeleteStored(t *testing.T) {
+	ctx, k := context.Background(), setup(t)
+	p, _ := k.file(k.root, "front_door/20261201-100000.mp4", 3<<20)
+	id, _, err := k.Add(ctx, k.root, p, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, _ := k.Store.Get(ctx, id)
+	os.RemoveAll(k.root) // clips in the database don't need the folder
+	if err := purge.New(library.New(k.root, k.Store.SomePaths), k.Store, k.Broker, time.Hour, k.log).Delete(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k.Store.Get(ctx, id); !errors.Is(err, store.ErrNotFound) {
+		t.Error("still listed:", err)
+	}
+	if err := k.Store.Tidy(ctx); err != nil { // the server does this every minute
+		t.Fatal(err)
+	}
+	if b, _ := io.ReadAll(k.Store.OpenBlob(ctx, c.Blob, c.Size)); len(b) > 0 {
+		t.Errorf("%d bytes of video left", len(b))
 	}
 }
 

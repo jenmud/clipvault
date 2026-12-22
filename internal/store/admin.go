@@ -26,33 +26,6 @@ func (s *Store) SetSetting(ctx context.Context, key, value string) error {
 	return err
 }
 
-func (s *Store) AddSession(ctx context.Context, hash string, until time.Time) error {
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE until < ?`, time.Now().Unix()); err != nil {
-		return err
-	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO sessions (hash, until) VALUES (?, ?) ON CONFLICT(hash) DO UPDATE SET until = excluded.until`, hash, until.Unix())
-	return err
-}
-
-func (s *Store) Session(ctx context.Context, hash string) (time.Time, error) {
-	var u int64
-	err := s.db.QueryRowContext(ctx, `SELECT until FROM sessions WHERE hash = ?`, hash).Scan(&u)
-	if errors.Is(err, sql.ErrNoRows) {
-		return time.Time{}, nil
-	}
-	return time.Unix(u, 0), err
-}
-
-func (s *Store) EndSession(ctx context.Context, hash string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE hash = ?`, hash)
-	return err
-}
-
-func (s *Store) EndSessions(ctx context.Context) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions`)
-	return err
-}
-
 // ---------- keeping clips ----------
 
 // SetKept marks a clip to be kept: nothing in ClipVault deletes it until that is undone.

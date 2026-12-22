@@ -51,11 +51,11 @@ func main() {
 		os.Args = append(os.Args[:1], os.Args[2:]...)
 	}
 	do, ok := map[string]func(*slog.Logger) error{
-		"": run, "connect": connect, "record": recordOnce, "analyze": analyze, "password": password, "testalert": testAlert,
+		"": run, "connect": connect, "record": recordOnce, "analyze": analyze, "password": password, "user": users, "testalert": testAlert,
 		"import": importClips, "export": exportClips, "backup": backup,
 	}[cmd]
 	if !ok {
-		fmt.Fprintf(os.Stderr, "clipvault: there is no command %q; try password, testalert, connect, record, import, export, backup or analyze\n", cmd)
+		fmt.Fprintf(os.Stderr, "clipvault: there is no command %q; try password, user, testalert, connect, record, import, export, backup or analyze\n", cmd)
 		os.Exit(2)
 	}
 	if err := do(log); err != nil {
@@ -147,14 +147,18 @@ func run(log *slog.Logger) error {
 	}
 
 	door := auth.New(db)
+	door.Tunnel = cfg.Tunnel
 	if !cfg.Auth {
 		log.Warn("the web page asks for no password (CLIPVAULT_AUTH=off)")
-	} else if set, err := door.HasPassword(ctx); err != nil {
+	} else if set, err := door.Ready(ctx); err != nil {
 		return err
 	} else if !set {
 		log.Warn("no password set yet: run `clipvault password`")
 	}
 	srv := web.New(cfg, db, broker, purger, door, rec.Status, monitor.Problems, log)
+	if rec != nil {
+		srv.Live = rec
+	}
 	go srv.TrackVersion(ctx)
 
 	switch {
@@ -164,6 +168,11 @@ func run(log *slog.Logger) error {
 		log.Warn("vision needs ffmpeg: clips are not searched for people and faces")
 	default:
 		log.Info("vision", "fps", cfg.VisionFPS, "threads", cfg.VisionThreads)
+		if n, err := db.LookAgain(ctx, vision.Version); err != nil {
+			log.Error("could not queue clips to be searched again", "err", err)
+		} else if n > 0 {
+			log.Info("the search has improved: going through earlier clips again", "clips", n)
+		}
 		w := &vision.Worker{
 			Queue: db, Command: vision.Self(ffmpegPath, cfg.VisionFPS, cfg.VisionThreads), Log: log,
 			Done:  func(id int64) { broker.Publish(events.Event{Kind: events.Updated, IDs: []int64{id}}) },
@@ -219,7 +228,9 @@ func newRecorder(cfg config.Config, dir *library.Folder, tools *media.Tools, box
 		// Stopping the server mustn't stop this. If it fails, the clip waits in the folder.
 		opt.Saved = func(string) { box.Sweep(context.Background()) }
 	}
-	return recorder.New(opt, nest.New(cfg.Nest), tools, b, log)
+	n := nest.New(cfg.Nest)
+	n.Log = log
+	return recorder.New(opt, n, tools, b, log)
 }
 
 // newClips signals whenever the library gains clips.

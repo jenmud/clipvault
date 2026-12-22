@@ -195,8 +195,8 @@ func (s *Store) AddStored(ctx context.Context, c Clip, thumb []byte, was int64) 
 		}
 		id = was
 	} else {
-		r, err := tx.ExecContext(ctx, `INSERT INTO clips (path, blob, device, filename, size, recorded_at, duration_ms, mod_time, thumb, indexed_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, c.Path, c.Blob, c.Device, c.Filename, c.Size, c.RecordedAt.UnixMilli(),
+		r, err := tx.ExecContext(ctx, `INSERT INTO clips (id, path, blob, device, filename, size, recorded_at, duration_ms, mod_time, thumb, indexed_at)
+			VALUES (`+nextID+`, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, c.Path, c.Blob, c.Device, c.Filename, c.Size, c.RecordedAt.UnixMilli(),
 			c.Duration.Milliseconds(), c.ModTime.UnixMilli(), mark, time.Now().UnixMilli())
 		if err != nil {
 			return 0, err

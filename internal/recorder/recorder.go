@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -176,8 +177,12 @@ func (r *Recorder) refreshCameras(ctx context.Context) error {
 	for id := range cams {
 		delete(r.gone, id)
 	}
+	changed := !maps.Equal(r.cams, cams)
 	r.cams = cams
 	r.mu.Unlock()
+	if changed {
+		r.broker.Publish(events.Event{Kind: events.Refresh}) // the page lists them
+	}
 	r.log.Info("nest cameras", "count", len(cams))
 	return nil
 }
@@ -198,7 +203,13 @@ func (r *Recorder) handle(ctx context.Context, e nest.Event) {
 	r.mu.Lock()
 	r.heard[e.Device] = time.Now()
 	r.mu.Unlock()
-	if !r.opt.Triggers[e.Trigger] || time.Since(e.At) > staleAfter {
+	ignore := func(why string) { r.log.Info("event ignored", "device", e.Device, "trigger", e.Trigger, "why", why) }
+	if !r.opt.Triggers[e.Trigger] {
+		ignore("not in CLIPVAULT_NEST_EVENTS")
+		return
+	}
+	if late := time.Since(e.At); late > staleAfter {
+		ignore("it is from " + late.Round(time.Second).String() + " ago")
 		return
 	}
 	now := time.Now()
@@ -206,6 +217,7 @@ func (r *Recorder) handle(ctx context.Context, e nest.Event) {
 	defer r.mu.Unlock()
 	cam, ok := r.cams[e.Device]
 	if !ok {
+		ignore("not one of the listed cameras")
 		return
 	}
 	if s := r.active[e.Device]; s != nil {
@@ -220,6 +232,7 @@ func (r *Recorder) handle(ctx context.Context, e nest.Event) {
 		return
 	}
 	if now.Before(r.retryAt[e.Device]) {
+		ignore("the last recording just failed")
 		return
 	}
 	s := &session{name: cam.Name, start: now, until: now.Add(r.opt.Length), trigger: e.Trigger, wake: make(chan struct{}, 1)}
@@ -302,18 +315,27 @@ func (r *Recorder) record(ctx context.Context, cam camera, s *session, at time.T
 }
 
 func (r *Recorder) open(ctx context.Context, cam nest.Camera) (*nest.Stream, error) {
-	s, err := r.nest.Open(ctx, cam)
+	var s *nest.Stream
+	err := twice(ctx, func() (err error) {
+		s, err = r.nest.Open(ctx, cam)
+		return err
+	})
+	return s, err
+}
+
+// twice tries again after a failure: battery cameras can need a moment to wake up.
+func twice(ctx context.Context, try func() error) error {
+	err := try()
 	var ae *nest.APIError
 	if err == nil || ctx.Err() != nil || (errors.As(err, &ae) && ae.Code == 429) {
-		return s, err
+		return err
 	}
-	// Battery cameras can need a moment to wake up.
 	select {
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return ctx.Err()
 	case <-time.After(2 * time.Second):
 	}
-	return r.nest.Open(ctx, cam)
+	return try()
 }
 
 // finish turns 20261222-101500.mp4.part into 20261222-101500_person.mp4.
@@ -436,6 +458,7 @@ func (r *Recorder) setOnline() {
 	r.online, r.problem, r.signIn = true, "", false
 	r.mu.Unlock()
 	if !was {
+		r.log.Info("waiting for camera events")
 		r.changed()
 	}
 }

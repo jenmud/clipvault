@@ -10,12 +10,16 @@ import (
 	"time"
 )
 
+// Version goes up when clips analysed before are worth another look.
+const Version = "2"
+
 type Kind string
 
 const (
 	Person  Kind = "person"
 	Vehicle Kind = "vehicle"
 	Animal  Kind = "animal"
+	Motion  Kind = "motion" // something moved, and it is none of the above
 )
 
 // Result is what was seen in one clip.

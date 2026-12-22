@@ -1,5 +1,5 @@
-// Package purge deletes old clips, from disk and from the index. It never touches clips marked
-// to be kept.
+// Package purge deletes clips, from disk and from the index: old ones by itself, or one that
+// someone picked. It never touches clips marked to be kept.
 package purge
 
 import (
@@ -18,6 +18,9 @@ import (
 	"clipvault/internal/library"
 	"clipvault/internal/store"
 )
+
+// ErrKept means the clip has to be unmarked before it can be deleted.
+var ErrKept = errors.New("this clip is marked to be kept")
 
 type Purger struct {
 	dir    *library.Folder
@@ -175,6 +178,45 @@ func (p *Purger) Shrink(ctx context.Context, limit int64) (deleted int, over int
 		}
 	}
 	return deleted, max(total-limit, 0), errors.Join(errs...)
+}
+
+// Delete removes one clip that someone picked, however new it is. A clip that is already gone is
+// not an error.
+func (p *Purger) Delete(ctx context.Context, id int64) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	c, err := p.store.Get(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if c.Kept {
+		return ErrKept
+	}
+	if c.Blob == 0 {
+		if err := p.dir.Check(); err != nil {
+			return err
+		}
+		if !p.inside(c.Path) {
+			return errOutside(c.Path)
+		}
+	}
+	gone, err := p.delete(ctx, c)
+	if err != nil {
+		return err
+	}
+	if !gone { // it was marked, or deleted, a moment ago
+		if _, err := p.store.Get(ctx, id); err == nil {
+			return ErrKept
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		return nil
+	}
+	p.broker.Publish(events.Event{Kind: events.Removed, IDs: []int64{id}})
+	p.log.Info("deleted clip", "path", c.Path)
+	return nil
 }
 
 // inside guards against ever deleting a file outside the recordings folder.

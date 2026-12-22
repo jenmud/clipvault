@@ -1,4 +1,4 @@
-// Package auth protects the web page with one password.
+// Package auth lets users sign in to the web page.
 package auth
 
 import (
@@ -18,37 +18,34 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"clipvault/internal/store"
 )
 
 const (
 	MinLength  = 10
 	Lifetime   = 30 * 24 * time.Hour // since the last visit
 	cookie     = "clipvault_session"
-	setting    = "password"
 	freeTries  = 5
 	longestBan = time.Minute
+	longest    = 1024 // bytes of password
 )
 
 var (
-	ErrWrong  = errors.New("wrong password")
+	ErrWrong  = errors.New("wrong name or password")
 	ErrWait   = errors.New("too many attempts, wait a minute")
-	ErrNotSet = errors.New("no password has been set")
+	ErrShort  = fmt.Errorf("use a password of at least %d characters", MinLength)
+	ErrLong   = errors.New("that password is too long")
+	ErrName   = errors.New("use a name of letters, digits and . _ @ + - only, up to 60 characters")
+	ErrNotSet = errors.New("there are no users yet")
 
 	rounds = 600_000 // of PBKDF2-SHA256; lowered in tests
 )
 
-// Store keeps the password hash and the sessions.
-type Store interface {
-	Setting(ctx context.Context, key string) (string, error) // "" when unset
-	SetSetting(ctx context.Context, key, value string) error
-	AddSession(ctx context.Context, hash string, until time.Time) error
-	Session(ctx context.Context, hash string) (until time.Time, err error) // zero when unknown
-	EndSession(ctx context.Context, hash string) error
-	EndSessions(ctx context.Context) error
-}
-
 type Auth struct {
-	store Store
+	Tunnel string // host name or address of cloudflared, which says who a visitor really is
+
+	store *store.Store
 	mu    sync.Mutex
 	tries map[string]*tries
 	busy  chan struct{} // hashing is slow on purpose: do few at a time
@@ -59,31 +56,61 @@ type tries struct {
 	until  time.Time
 }
 
-func New(s Store) *Auth {
+func New(s *store.Store) *Auth {
 	return &Auth{store: s, tries: map[string]*tries{}, busy: make(chan struct{}, 2)}
 }
 
-// SetPassword stores a new password and signs everyone out.
-func (a *Auth) SetPassword(ctx context.Context, pw string) error {
+// Name tidies a user name: capitals make no difference. It is "" for one that can't be used.
+func Name(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if len(s) > 60 || strings.Trim(s, "abcdefghijklmnopqrstuvwxyz0123456789._@+-") != "" || strings.Trim(s, ".") == "" {
+		return ""
+	}
+	return s
+}
+
+func hashPassword(pw string) (string, error) {
 	if len([]rune(pw)) < MinLength {
-		return fmt.Errorf("use at least %d characters", MinLength)
+		return "", ErrShort
+	}
+	if len(pw) > longest {
+		return "", ErrLong
 	}
 	salt := make([]byte, 16)
 	_, _ = rand.Read(salt)
 	h, err := pbkdf2.Key(sha256.New, pw, salt, rounds, 32)
 	if err != nil {
-		return err
+		return "", err
 	}
 	e := base64.RawStdEncoding
-	if err := a.store.SetSetting(ctx, setting, fmt.Sprintf("pbkdf2-sha256$%d$%s$%s", rounds, e.EncodeToString(salt), e.EncodeToString(h))); err != nil {
-		return err
-	}
-	return a.store.EndSessions(ctx)
+	return fmt.Sprintf("pbkdf2-sha256$%d$%s$%s", rounds, e.EncodeToString(salt), e.EncodeToString(h)), nil
 }
 
-func (a *Auth) HasPassword(ctx context.Context) (bool, error) {
-	v, err := a.store.Setting(ctx, setting)
-	return v != "", err
+// Add creates a user.
+func (a *Auth) Add(ctx context.Context, name, pw string, admin bool) error {
+	if name = Name(name); name == "" {
+		return ErrName
+	}
+	h, err := hashPassword(pw)
+	if err != nil {
+		return err
+	}
+	return a.store.AddUser(ctx, store.User{Name: name, Hash: h, Admin: admin})
+}
+
+// SetPassword changes a user's password and signs them out everywhere.
+func (a *Auth) SetPassword(ctx context.Context, name, pw string) error {
+	h, err := hashPassword(pw)
+	if err != nil {
+		return err
+	}
+	return a.store.SetHash(ctx, Name(name), h)
+}
+
+// Ready reports whether there is anyone who could sign in.
+func (a *Auth) Ready(ctx context.Context) (bool, error) {
+	u, err := a.store.Users(ctx)
+	return len(u) > 0, err
 }
 
 func matches(stored, pw string) bool {
@@ -101,38 +128,53 @@ func matches(stored, pw string) bool {
 	return err == nil && subtle.ConstantTimeCompare(got, want) == 1
 }
 
-// Login checks the password and returns a session token.
-func (a *Auth) Login(ctx context.Context, from, pw string) (string, error) {
-	stored, err := a.store.Setting(ctx, setting)
-	if err != nil {
+// Login checks the name and password and returns a session token.
+func (a *Auth) Login(ctx context.Context, from, name, pw string) (string, error) {
+	if err := a.Check(ctx, from, name, pw); err != nil {
 		return "", err
 	}
-	if stored == "" {
-		return "", ErrNotSet
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	token := base64.RawURLEncoding.EncodeToString(b)
+	return token, a.store.AddSession(ctx, hash(token), Name(name), time.Now().Add(Lifetime))
+}
+
+// Check returns nil when the name and password are right.
+func (a *Auth) Check(ctx context.Context, from, name, pw string) error {
+	if ok, err := a.Ready(ctx); err != nil {
+		return err
+	} else if !ok {
+		return ErrNotSet
 	}
 	// Count the attempt before the slow part, so that many at once don't slip through.
 	if !a.allow(from, time.Now()) {
-		return "", ErrWait
+		return ErrWait
 	}
-	if len(pw) > 1024 {
-		return "", ErrWrong
+	if len(pw) > longest {
+		return ErrWrong
 	}
 	select {
 	case a.busy <- struct{}{}:
 		defer func() { <-a.busy }()
 	case <-ctx.Done():
-		return "", ctx.Err()
+		return ctx.Err()
 	}
-	if !matches(stored, pw) {
-		return "", ErrWrong
+	u, err := a.store.User(ctx, Name(name))
+	if errors.Is(err, store.ErrNotFound) {
+		// Take as long as for a real user, so that names can't be found out.
+		_, _ = pbkdf2.Key(sha256.New, pw, make([]byte, 16), rounds, 32)
+		return ErrWrong
+	}
+	if err != nil {
+		return err
+	}
+	if !matches(u.Hash, pw) {
+		return ErrWrong
 	}
 	a.mu.Lock()
 	delete(a.tries, from)
 	a.mu.Unlock()
-	b := make([]byte, 32)
-	_, _ = rand.Read(b)
-	token := base64.RawURLEncoding.EncodeToString(b)
-	return token, a.store.AddSession(ctx, hash(token), time.Now().Add(Lifetime))
+	return nil
 }
 
 func (a *Auth) allow(from string, now time.Time) bool {
@@ -167,22 +209,25 @@ func hash(token string) string {
 
 // ---------- web ----------
 
-// Valid reports whether the request comes from someone signed in.
-func (a *Auth) Valid(r *http.Request) (bool, error) {
+// Who returns the user who made the request, and false if nobody is signed in.
+func (a *Auth) Who(r *http.Request) (store.User, bool, error) {
 	c, err := r.Cookie(cookie)
 	if err != nil || c.Value == "" {
-		return false, nil
+		return store.User{}, false, nil
 	}
 	h := hash(c.Value)
-	until, err := a.store.Session(r.Context(), h)
+	u, until, err := a.store.Session(r.Context(), h)
+	if errors.Is(err, store.ErrNotFound) {
+		return store.User{}, false, nil
+	}
 	left := time.Until(until)
 	if err != nil || left <= 0 {
-		return false, err
+		return store.User{}, false, err
 	}
 	if left < Lifetime-24*time.Hour { // extend at most once a day
-		err = a.store.AddSession(r.Context(), h, time.Now().Add(Lifetime))
+		err = a.store.AddSession(r.Context(), h, u.Name, time.Now().Add(Lifetime))
 	}
-	return true, err
+	return u, err == nil, err
 }
 
 func (a *Auth) SetCookie(w http.ResponseWriter, r *http.Request, token string) {
@@ -225,11 +270,37 @@ func Next(s string) string {
 	return s
 }
 
-// From is the address an attempt is counted against.
-func From(r *http.Request) string {
+// From is the address an attempt is counted against. Everyone who comes through the tunnel has
+// the tunnel's address, so there Cloudflare's word is taken. Anyone else could make that up.
+func (a *Auth) From(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		host = r.RemoteAddr
 	}
-	return host
+	ip := net.ParseIP(host)
+	if real := net.ParseIP(r.Header.Get("CF-Connecting-IP")); real != nil && a.isTunnel(r.Context(), ip) {
+		ip = real
+	}
+	if ip == nil {
+		return host
+	}
+	if ip.To4() == nil { // one home or server has a whole range of these
+		return ip.Mask(net.CIDRMask(64, 128)).String()
+	}
+	return ip.String()
+}
+
+func (a *Auth) isTunnel(ctx context.Context, ip net.IP) bool {
+	if a.Tunnel == "" || ip == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	addrs, _ := net.DefaultResolver.LookupIPAddr(ctx, a.Tunnel)
+	for _, t := range addrs {
+		if t.IP.Equal(ip) {
+			return true
+		}
+	}
+	return false
 }

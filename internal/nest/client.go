@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -73,6 +74,8 @@ func (c Config) Validate() error {
 type Client struct {
 	cfg  Config
 	http *http.Client
+
+	Log *slog.Logger // may be nil
 
 	// Endpoints, replaced in tests.
 	TokenURL, SDMURL, PubSubURL string

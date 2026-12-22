@@ -3,8 +3,10 @@ package web
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,7 +37,21 @@ import (
 //go:embed assets
 var assets embed.FS
 
+func init() {
+	h := sha256.New()
+	for _, p := range []string{"css/app.css", "js/app.js", "js/datastar.js"} {
+		b, err := assets.ReadFile("assets/" + p)
+		if err != nil {
+			panic(err) // they are part of the program
+		}
+		h.Write(b)
+	}
+	views.AssetVersion = hex.EncodeToString(h.Sum(nil)[:6])
+}
+
 type Server struct {
+	Live Live // nil when Nest isn't set up; set it before serving
+
 	cfg     config.Config
 	store   *store.Store
 	broker  *events.Broker
@@ -82,7 +98,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /thumbs/{id}", s.thumb)
 	mux.HandleFunc("GET /clips/{id}/tracks", s.tracks)
 	mux.HandleFunc("GET /faces/{id}", s.face)
-	mux.HandleFunc("POST /clips/{id}/keep", s.keep)
+	mux.HandleFunc("POST /clips/{id}/keep", s.admin(s.keep))
+	mux.HandleFunc("POST /clips/{id}/delete", s.admin(s.remove))
+	mux.HandleFunc("POST /live/{camera}/start", s.liveCall(s.liveStart))
+	mux.HandleFunc("POST /live/{camera}/extend", s.liveCall(s.liveExtend))
+	mux.HandleFunc("POST /live/{camera}/stop", s.liveCall(s.liveStop))
+	mux.HandleFunc("GET /users", s.accounts(s.usersPage))
+	mux.HandleFunc("POST /users/password", s.accounts(s.ownPassword))
+	mux.HandleFunc("POST /users/add", s.accounts(s.admin(s.addUser)))
+	mux.HandleFunc("POST /users/remove", s.accounts(s.admin(s.removeUser)))
+	mux.HandleFunc("POST /users/reset", s.accounts(s.admin(s.resetPassword)))
 	mux.HandleFunc("GET /login", s.loginPage)
 	mux.HandleFunc("POST /login", s.login)
 	mux.HandleFunc("POST /logout", s.logout)
@@ -108,6 +133,7 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 	}
 	vm.Version = s.version.Load()
 	vm.Status = s.status()
+	vm.Live = s.liveCameras()
 	vm.Problems = s.wrong()
 	s.render(w, r, http.StatusOK, views.Page(vm))
 }
@@ -124,17 +150,36 @@ func seenBy(r *http.Request) store.Filter {
 	return store.ParseFilter(sig.Seen)
 }
 
+// devices lists the cameras that have clips, then those that have none yet: a camera that has
+// recorded nothing should look quiet, not missing.
+func (s *Server) devices(ctx context.Context, f store.Filter) ([]store.Device, error) {
+	devs, err := s.store.Devices(ctx, f)
+	if err != nil || f != store.Everything {
+		return devs, err
+	}
+	for _, c := range s.liveCameras() {
+		if !slices.ContainsFunc(devs, func(d store.Device) bool { return d.Key == c.Key }) {
+			devs = append(devs, store.Device{Key: c.Key})
+		}
+	}
+	return devs, nil
+}
+
 func (s *Server) library(ctx context.Context, f store.Filter) (views.LibraryVM, error) {
-	vm := views.LibraryVM{Seen: f, Vision: s.cfg.Vision, Limit: s.cfg.MaxBytes, Auth: s.cfg.Auth}
+	vm := views.LibraryVM{Seen: f, Vision: s.cfg.Vision, Limit: s.cfg.MaxBytes, User: s.user(ctx).Name, Admin: s.user(ctx).Admin}
 	var err error
 	if vm.Totals, err = s.store.Totals(ctx); err != nil {
 		return vm, err
 	}
-	if vm.Devices, err = s.store.Devices(ctx, f); err != nil {
+	if vm.Devices, err = s.devices(ctx, f); err != nil {
 		return vm, err
 	}
 	vm.Retention = s.cfg.Retention
 	for _, d := range vm.Devices {
+		if d.Count == 0 {
+			vm.Sections = append(vm.Sections, views.Section{Device: d})
+			continue
+		}
 		clips, err := s.store.ClipsByDevice(ctx, f, d.Key, store.Cursor{}, s.cfg.PageSize)
 		if err != nil {
 			return vm, err
@@ -203,6 +248,9 @@ func (s *Server) pushStatus(sse *datastar.ServerSentEventGenerator) error {
 	if err := sse.PatchElementTempl(views.Problems(s.wrong())); err != nil {
 		return err
 	}
+	if err := sse.PatchElementTempl(views.LiveBar(s.liveCameras())); err != nil {
+		return err
+	}
 	return sse.PatchElementTempl(views.StatusPill(s.status(), len(s.wrong()) > 0))
 }
 
@@ -236,7 +284,7 @@ func (s *Server) pushChrome(ctx context.Context, sse *datastar.ServerSentEventGe
 }
 
 func (s *Server) pushAdded(ctx context.Context, sse *datastar.ServerSentEventGenerator, f store.Filter, ids []int64) error {
-	devs, err := s.store.Devices(ctx, f)
+	devs, err := s.devices(ctx, f)
 	if err != nil {
 		return err
 	}
@@ -295,12 +343,22 @@ func (s *Server) pushRemoved(ctx context.Context, sse *datastar.ServerSentEventG
 			return err
 		}
 	}
-	devs, err := s.store.Devices(ctx, f)
+	devs, err := s.devices(ctx, f)
 	if err != nil {
 		return err
 	}
-	// A camera with no clips left drops out of Devices(): remove its now-empty section.
-	if err := sse.ExecuteScript(`document.querySelectorAll('[id^="grid-"]').forEach(g => { if (!g.children.length) g.closest('section')?.remove() })`); err != nil {
+	if len(devs) == 0 {
+		return s.pushRefresh(ctx, sse, f) // says that there is nothing left
+	}
+	for _, d := range devs {
+		if d.Count == 0 {
+			if err := sse.PatchElementTempl(views.DeviceSection(views.Section{Device: d})); err != nil {
+				return err
+			}
+		}
+	}
+	// An emptied section loads its older clips, or goes if the camera has none left.
+	if err := sse.ExecuteScript(`document.querySelectorAll('[id^="grid-"]').forEach(g => { if (g.children.length) return; const s = g.closest('section'), more = s?.querySelector('[id^="more-"] button'); if (more) more.click(); else s?.remove() })`); err != nil {
 		return err
 	}
 	t, err := s.store.Totals(ctx)
@@ -314,7 +372,13 @@ func (s *Server) pushRemoved(ctx context.Context, sse *datastar.ServerSentEventG
 func (s *Server) pushUpdated(ctx context.Context, sse *datastar.ServerSentEventGenerator, f store.Filter, ids []int64) error {
 	for _, id := range ids {
 		c, err := s.store.Get(ctx, id)
-		if err != nil || !f.Matches(c) {
+		if err != nil {
+			continue
+		}
+		if err := s.pushFound(ctx, sse, c); err != nil {
+			return err
+		}
+		if !f.Matches(c) {
 			continue
 		}
 		if f == store.Everything {
@@ -331,6 +395,26 @@ func (s *Server) pushUpdated(ctx context.Context, sse *datastar.ServerSentEventG
 		}
 	}
 	return nil
+}
+
+// drawBoxes makes the player fetch the boxes of the clip it has open.
+const drawBoxes = `document.dispatchEvent(new Event("boxes"))`
+
+// openBoxes does the same for a clip that was just opened, and goes to the first thing in it.
+const openBoxes = `document.dispatchEvent(new CustomEvent("boxes", {detail: "opened"}))`
+
+// pushFound adds what was found to the player, if it has this clip open.
+func (s *Server) pushFound(ctx context.Context, sse *datastar.ServerSentEventGenerator, c store.Clip) error {
+	tracks, err := s.store.Tracks(ctx, c.ID)
+	if err != nil {
+		return err
+	}
+	var b strings.Builder
+	if err := views.PlayerFound(c, tracks, s.cfg.Vision).Render(ctx, &b); err != nil {
+		return err
+	}
+	js, _ := json.Marshal(b.String())
+	return sse.ExecuteScript(fmt.Sprintf(`if(document.getElementById("player-video")?.dataset.clip==="%d"){const t=document.createElement("template");t.innerHTML=%s;document.getElementById("player-found")?.replaceWith(t.content);%s}`, c.ID, js, drawBoxes))
 }
 
 // replaceCard redraws a clip's card. Clips further back than the page has loaded have none.
@@ -375,7 +459,30 @@ func (s *Server) keep(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.broker.Publish(events.Event{Kind: events.Kept, IDs: []int64{c.ID}})
-	_ = datastar.NewSSE(w, r).PatchElementTempl(views.KeepButton(c))
+	sse := datastar.NewSSE(w, r)
+	_ = sse.PatchElementTempl(views.KeepButton(c))
+	_ = sse.PatchElementTempl(views.DeleteButton(c))
+	_ = sse.MarshalAndPatchSignals(map[string]any{"sure": false})
+}
+
+// remove deletes the clip in the player for good. Open pages drop its card through the broker.
+func (s *Server) remove(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		s.fail(w, store.ErrNotFound)
+		return
+	}
+	err = s.purger.Delete(r.Context(), id)
+	sse := datastar.NewSSE(w, r)
+	if err != nil {
+		s.log.Warn("deleting a clip", "id", id, "err", err)
+		_ = sse.MarshalAndPatchSignals(map[string]any{"sure": false})
+		_ = sse.PatchElementTempl(views.Toast("Not deleted: "+err.Error()), datastar.WithSelectorID("toasts"), datastar.WithModeAppend())
+		return
+	}
+	_ = sse.PatchElementTempl(views.PlayerEmpty()) // also stops the video
+	_ = sse.MarshalAndPatchSignals(map[string]any{"open": false, "sure": false})
+	_ = sse.PatchElementTempl(views.Toast("Clip deleted"), datastar.WithSelectorID("toasts"), datastar.WithModeAppend())
 }
 
 // more appends the next page of clips for one device.
@@ -428,8 +535,9 @@ func (s *Server) play(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sse := datastar.NewSSE(w, r)
-	_ = sse.PatchElementTempl(views.PlayerBody(c, newer, older, tracks, s.cfg.Vision))
-	_ = sse.MarshalAndPatchSignals(map[string]any{"open": true})
+	_ = sse.PatchElementTempl(views.PlayerBody(c, newer, older, tracks, s.cfg.Vision, s.user(r.Context()).Admin))
+	_ = sse.MarshalAndPatchSignals(map[string]any{"open": true, "sure": false})
+	_ = sse.ExecuteScript(openBoxes)
 }
 
 // ---------- files ----------

@@ -12,6 +12,7 @@ import (
 	"io"
 	"math"
 	"os/exec"
+	"sort"
 	"strings"
 
 	"clipvault/internal/vision/detect"
@@ -81,17 +82,22 @@ func Analyze(ctx context.Context, ffmpeg, path string, fps float64, threads int)
 	if n == 0 {
 		return Result{}, errors.New("no pictures in the clip")
 	}
-	return a.tracks.finish(), nil
+	res := a.tracks.finish()
+	res.Tracks = append(res.Tracks, a.motion.tracks(res.Tracks)...)
+	sort.SliceStable(res.Tracks, func(i, j int) bool { return res.Tracks[i].Points[0][0] < res.Tracks[j].Points[0][0] })
+	return res, nil
 }
 
 type analyzer struct {
 	objects, faces *detect.Net
 	tracks         tracker
+	motion         motion
 	small          []int // the last examined picture, much reduced
 	dets           []*detection
 }
 
 func (a *analyzer) frame(t float64, img detect.Image) error {
+	a.motion.add(t, img)
 	small := reduce(img)
 	if a.small != nil && !changed(a.small, small) {
 		// Nothing moved: whatever was there still is.
@@ -262,10 +268,13 @@ func clamp(x, y, w, h float64) box {
 const cols, rows = 48, 32
 
 // reduce averages the picture's brightness over a coarse grid.
-func reduce(img detect.Image) []int {
+func reduce(img detect.Image) []int { return average(img, cols, rows, 3) }
+
+// average looks at every step-th pixel each way.
+func average(img detect.Image, cols, rows, step int) []int {
 	sum, n := make([]int, cols*rows), make([]int, cols*rows)
-	for y := 0; y < img.H; y += 3 {
-		for x := 0; x < img.W; x += 3 {
+	for y := 0; y < img.H; y += step {
+		for x := 0; x < img.W; x += step {
 			p := (y*img.W + x) * 3
 			c := y*rows/img.H*cols + x*cols/img.W
 			sum[c] += int(img.Pix[p]) + 2*int(img.Pix[p+1]) + int(img.Pix[p+2])

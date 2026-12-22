@@ -1,4 +1,4 @@
-# Optional: run ClipVault in Docker. Set a password and sign in to Google once with:
+# docker-compose.yml is the easy way to run this. By hand: create the first admin and sign in to Google once with:
 #   docker run -it --rm -v clipvault-data:/data clipvault password
 #   docker run -it --rm --env-file .env -v clipvault-data:/data -v /path/to/recordings:/recordings clipvault connect
 # --env-file must not set CLIPVAULT_DATA_DIR or CLIPVAULT_RECORDINGS_DIR: they are fixed below.

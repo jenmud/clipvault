@@ -411,8 +411,9 @@ func rtspServer(t *testing.T) string {
 	}
 	audio, _ := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	sdpFile := filepath.Join(t.TempDir(), "cam.sdp")
+	// zerolatency: x264 otherwise holds back about a frame per processor core, and the sound runs ahead.
 	pub := exec.Command("ffmpeg", "-loglevel", "error", "-re", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=15", "-re", "-f", "lavfi", "-i", "sine=f=440:r=16000",
-		"-map", "0:v", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "15", "-flags", "+global_header", "-f", "rtp", "rtp://"+video.LocalAddr().String()+"?pkt_size=1300",
+		"-map", "0:v", "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-pix_fmt", "yuv420p", "-g", "15", "-flags", "+global_header", "-f", "rtp", "rtp://"+video.LocalAddr().String()+"?pkt_size=1300",
 		"-map", "1:a", "-c:a", "aac", "-flags", "+global_header", "-f", "rtp", "rtp://"+audio.LocalAddr().String(), "-sdp_file", sdpFile)
 	if err := pub.Start(); err != nil {
 		t.Fatal(err)

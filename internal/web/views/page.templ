@@ -18,9 +18,9 @@ templ Page(vm LibraryVM) {
 			<meta name="theme-color" content="#09090b"/>
 			<title>ClipVault · Security recordings</title>
 			<link rel="icon" href="/assets/img/favicon.svg" type="image/svg+xml"/>
-			<link rel="stylesheet" href="/assets/css/app.css"/>
-			<script type="module" src="/assets/js/datastar.js"></script>
-			<script type="module" src="/assets/js/app.js"></script>
+			<link rel="stylesheet" href={ asset("css/app.css") }/>
+			<script type="module" src={ asset("js/datastar.js") }></script>
+			<script type="module" src={ asset("js/app.js") }></script>
 		</head>
 		<body
 			class="min-h-full bg-ink text-zinc-200 antialiased selection:bg-signal/30"
@@ -29,20 +29,29 @@ templ Page(vm LibraryVM) {
 		>
 			<div class="pointer-events-none fixed inset-0 -z-10 bg-grid"></div>
 			<div class="pointer-events-none fixed inset-x-0 top-0 -z-10 h-[420px] bg-glow"></div>
-			<header class="mx-auto max-w-[1600px] px-4 pt-8 sm:px-8 sm:pt-12">
-				<div class="flex flex-wrap items-end justify-between gap-6">
-					<div class="flex items-center gap-4">
-						<div class="grid size-12 place-items-center rounded-2xl bg-gradient-to-br from-signal/90 to-cyan-500/80 text-ink shadow-lg shadow-signal/20">
+			<header class="mx-auto max-w-[1600px] px-4 pt-4 sm:px-8 sm:pt-12">
+				<div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 sm:items-end">
+					<div class="flex items-center gap-3 sm:gap-4">
+						<div class="grid size-10 sm:size-12 place-items-center rounded-2xl bg-gradient-to-br from-signal/90 to-cyan-500/80 text-ink shadow-lg shadow-signal/20">
 							@iconLens("size-6")
 						</div>
 						<div>
-							<h1 class="font-display text-3xl font-semibold tracking-tight text-white sm:text-4xl">ClipVault</h1>
-							<p class="mt-0.5 text-sm text-zinc-500">Security recordings, newest first</p>
+							<h1 class="font-display text-2xl font-semibold tracking-tight text-white sm:text-4xl">ClipVault</h1>
+							<p class="mt-0.5 hidden text-sm text-zinc-500 sm:block">Security recordings, newest first</p>
 						</div>
 					</div>
 					<div class="flex max-w-full items-center gap-2">
 						@StatusPill(vm.Status, len(vm.Problems) > 0)
-						if vm.Auth {
+						if vm.User != "" {
+							<a href="/users" class="flex min-h-9 max-w-32 items-center rounded-2xl px-2 text-xs font-medium text-zinc-500 transition hover:text-white" title={ "Signed in as " + vm.User }>
+								<span class="truncate">
+									if vm.Admin {
+										Users
+									} else {
+										{ vm.User }
+									}
+								</span>
+							</a>
 							<form method="post" action="/logout">
 								<button type="submit" class="rounded-2xl px-3 py-1.5 text-xs font-medium text-zinc-500 transition hover:text-white">Sign out</button>
 							</form>
@@ -50,13 +59,14 @@ templ Page(vm LibraryVM) {
 					</div>
 				</div>
 				@Problems(vm.Problems)
-				<div class="mt-8">
+				<div class="mt-4 sm:mt-8">
 					@Stats(vm.Totals, vm.Retention, vm.Limit)
 				</div>
+				@LiveBar(vm.Live)
 			</header>
-			<nav class="sticky top-0 z-30 mt-8 border-y border-white/5 bg-ink/75 backdrop-blur-xl">
+			<nav class="page-nav sticky top-0 z-30 mt-4 border-y sm:mt-8 border-white/5 bg-ink/75 backdrop-blur-xl">
 				<div class="mx-auto max-w-[1600px] px-4 sm:px-8">
-					<div class="no-scrollbar -mx-1 flex gap-1 overflow-x-auto px-1 pt-3" aria-label="Show clips with">
+					<div class="no-scrollbar -mx-1 flex gap-1 overflow-x-auto px-1 pt-2 sm:pt-3" aria-label="Show clips with">
 						for _, f := range filters(vm.Vision) {
 							<button type="button" class={ "seen-tab", templ.KV("seen-on", f == vm.Seen) } data-on:click={ filterAction(f) }>{ filterName(f) }</button>
 						}
@@ -64,10 +74,11 @@ templ Page(vm LibraryVM) {
 					@DeviceNav(vm.Devices)
 				</div>
 			</nav>
-			<main class="mx-auto max-w-[1600px] px-4 pb-24 pt-8 sm:px-8">
+			<main class="mx-auto max-w-[1600px] px-4 pb-24 pt-5 sm:px-8 sm:pt-8">
 				@Library(vm)
 			</main>
 			@Player()
+			@LivePlayer()
 			<div id="toasts" class="pointer-events-none fixed bottom-6 left-1/2 z-50 flex -translate-x-1/2 flex-col items-center gap-2"></div>
 		</body>
 	</html>
@@ -88,11 +99,77 @@ templ Problems(list []health.Problem) {
 	</div>
 }
 
+// LiveBar has a button for each camera. app.js opens the live view.
+templ LiveBar(cams []recorder.LiveCamera) {
+	<div id="live-bar">
+		if len(cams) > 0 {
+			<div class="no-scrollbar -mx-4 mt-4 flex items-center gap-2 overflow-x-auto px-4 sm:mx-0 sm:mt-6 sm:flex-wrap sm:px-0" role="group" aria-label="Watch live">
+				<span class="mr-1 shrink-0 text-[11px] font-medium uppercase tracking-[0.14em] text-zinc-500">Watch live</span>
+				for _, c := range cams {
+					if c.OK {
+						<button type="button" class="chip" data-live={ c.Key } data-name={ c.Name }>
+							<span class="size-1.5 rounded-full bg-red-400"></span>
+							{ c.Name }
+						</button>
+					} else {
+						<button type="button" class="chip" disabled title="Browsers can't play this older camera's stream. Its clips are recorded as usual.">{ c.Name }</button>
+					}
+				}
+			</div>
+		}
+	</div>
+}
+
+// LivePlayer is run by app.js, which holds the connection to the camera.
+templ LivePlayer() {
+	<dialog id="live" class="live-sheet m-auto w-full max-w-6xl bg-transparent p-3 text-zinc-200 backdrop:bg-black/80 backdrop:backdrop-blur-xl sm:p-8" aria-labelledby="live-name">
+		<div class="overflow-hidden rounded-3xl border border-white/10 bg-zinc-950 shadow-2xl shadow-black/60">
+			<div class="relative">
+				<video id="live-video" class="aspect-video max-h-[70vh] w-full bg-black" autoplay playsinline controls></video>
+				<div id="live-cover" class="absolute inset-0 grid place-items-center bg-black/70 p-6 text-center">
+					<div>
+						<p id="live-text" role="status" class="text-sm text-zinc-300"></p>
+						<button id="live-again" type="button" class="chip mt-4" hidden>Watch again</button>
+					</div>
+				</div>
+			</div>
+			<div class="flex items-center justify-between gap-4 p-4 sm:p-5">
+				<div class="min-w-0">
+					<p class="flex items-center gap-2 text-xs font-medium uppercase tracking-[0.14em] text-red-300"><span class="size-2 rounded-full bg-red-400"></span>Live</p>
+					<p id="live-name" class="mt-1 truncate font-display text-lg font-semibold text-white"></p>
+				</div>
+				<button id="live-close" type="button" class="icon-btn shrink-0" aria-label="Close" title="Close (Esc)">
+					@iconX("size-5")
+				</button>
+			</div>
+		</div>
+	</dialog>
+}
+
 // KeepButton marks the clip in the player so that it is never deleted.
 templ KeepButton(c store.Clip) {
 	<button id="btn-keep" type="button" class={ "icon-btn", templ.KV("keep-on", c.Kept) } aria-pressed={ strconv.FormatBool(c.Kept) } aria-label="Keep this clip" title={ map[bool]string{true: "Kept: never deleted (k)", false: "Keep: never delete this clip (k)"}[c.Kept] } data-on:click={ keepAction(c) }>
 		@iconKeep("size-5", c.Kept)
 	</button>
+}
+
+// DeleteButton deletes the clip in the player, after asking once more. Kept clips have to be unmarked first.
+templ DeleteButton(c store.Clip) {
+	<div id="delete" class="flex items-center gap-2">
+		if c.Kept {
+			<button id="btn-delete" type="button" class="icon-btn" disabled aria-label="Delete this clip" title="Kept: unmark it to delete it">
+				@iconTrash("size-5")
+			</button>
+		} else {
+			<button id="btn-delete" type="button" class="icon-btn" aria-label="Delete this clip" title="Delete this clip" data-show="!$sure" data-on:click="$sure = true">
+				@iconTrash("size-5")
+			</button>
+			<div role="group" aria-label="Delete this clip for good?" class="flex items-center gap-2" style="display: none" data-show="$sure">
+				<button id="btn-delete-yes" type="button" class="h-10 rounded-full bg-red-500/90 px-4 text-sm font-medium text-white transition hover:bg-red-500" data-on:click={ deleteAction(c) }>Delete for good</button>
+				<button id="btn-delete-no" type="button" class="h-10 rounded-full px-3 text-sm font-medium text-zinc-400 transition hover:text-white" data-on:click="$sure = false">Cancel</button>
+			</div>
+		}
+	</div>
 }
 
 // StatusPill says what ClipVault is doing. With a problem on the page, a calm green light would mislead.
@@ -118,7 +195,7 @@ templ StatusPill(s recorder.Status, trouble bool) {
 }
 
 templ Stats(t store.Totals, retention time.Duration, limit int64) {
-	<dl id="stats" class="grid grid-cols-2 gap-3 lg:grid-cols-4">
+	<dl id="stats" class="grid grid-cols-[1fr_1fr_1fr_auto] gap-2 sm:grid-cols-2 sm:gap-3 lg:grid-cols-4">
 		@stat("Clips", id(int64(t.Clips)), "across all cameras")
 		@stat("Today", id(int64(t.Today)), "since midnight")
 		@stat("Cameras", id(int64(t.Devices)), "reporting")
@@ -127,15 +204,15 @@ templ Stats(t store.Totals, retention time.Duration, limit int64) {
 }
 
 templ stat(label, value, hint string) {
-	<div class="rounded-2xl border border-white/[0.06] bg-white/[0.025] p-4 backdrop-blur sm:p-5">
-		<dt class="text-[11px] font-medium uppercase tracking-[0.14em] text-zinc-500">{ label }</dt>
-		<dd class="mt-2 font-display text-2xl font-semibold tabular-nums text-white sm:text-3xl">{ value }</dd>
-		<dd class="mt-1 text-xs text-zinc-500">{ hint }</dd>
+	<div class="rounded-2xl border border-white/[0.06] bg-white/[0.025] px-2.5 py-2 backdrop-blur sm:p-5">
+		<dt class="text-[11px] font-medium text-zinc-500 sm:uppercase sm:tracking-[0.14em]">{ label }</dt>
+		<dd class="mt-0.5 whitespace-nowrap font-display text-base font-semibold tabular-nums text-white sm:mt-2 sm:text-3xl">{ value }</dd>
+		<dd class="mt-1 hidden text-xs text-zinc-500 sm:block">{ hint }</dd>
 	</div>
 }
 
 templ DeviceNav(devs []store.Device) {
-	<div id="device-nav" class="no-scrollbar -mx-1 flex gap-2 overflow-x-auto px-1 py-3">
+	<div id="device-nav" class="no-scrollbar -mx-1 flex gap-2 overflow-x-auto px-1 py-2 sm:py-3">
 		<button type="button" class="chip" data-class:chip-on="$device == 'all'" data-on:click={ pick("all") }>
 			All cameras
 		</button>
@@ -181,6 +258,9 @@ templ DeviceSection(s Section) {
 			for _, c := range s.Clips {
 				@ClipCard(c, false)
 			}
+			if s.Device.Count == 0 {
+				<p class="col-span-full rounded-2xl border border-dashed border-white/10 px-5 py-8 text-center text-sm text-zinc-500">No clips from this camera yet.</p>
+			}
 		</div>
 		@LoadMore(s.Device.Slug(), s.Last(), s.HasMore)
 	</section>
@@ -192,9 +272,11 @@ templ DeviceHeader(d store.Device) {
 			<h2 class="font-display text-xl font-semibold tracking-tight text-white">{ d.Name() }</h2>
 			<span class="text-sm tabular-nums text-zinc-500">{ plural(d.Count, "clip") } · { HumanBytes(d.Bytes) }</span>
 		</div>
-		<p class="text-xs text-zinc-500">
-			Last clip <time data-rel datetime={ iso(d.Latest) } class="text-zinc-300">{ Ago(d.Latest) }</time>
-		</p>
+		if d.Count > 0 {
+			<p class="text-xs text-zinc-500">
+				Last clip <time data-rel datetime={ iso(d.Latest) } class="text-zinc-300">{ Ago(d.Latest) }</time>
+			</p>
+		}
 	</div>
 }
 
@@ -220,7 +302,7 @@ templ ClipCard(c store.Clip, fresh bool) {
 		<button type="button" class="block w-full text-left focus:outline-none" data-on:click={ playAction(c) } aria-label={ "Play " + c.DeviceName() + " clip at " + timeOfDay(c.RecordedAt) }>
 			<div class="relative aspect-video overflow-hidden rounded-xl bg-zinc-900 ring-1 ring-white/[0.07]">
 				if c.Thumb != "" {
-					<img src={ "/thumbs/" + id(c.ID) } alt="" loading="lazy" decoding="async" class="size-full object-cover transition duration-500 group-hover:scale-[1.04]"/>
+					<img src={ thumbURL(c) } alt="" loading="lazy" decoding="async" class="size-full object-cover transition duration-500 group-hover:scale-[1.04]"/>
 				} else {
 					<div class="grid size-full place-items-center bg-gradient-to-br from-zinc-800 to-zinc-900 text-zinc-600">
 						@iconLens("size-8")
@@ -269,25 +351,33 @@ templ Player() {
 		aria-modal="true"
 	>
 		<div class="absolute inset-0 bg-black/80 backdrop-blur-xl" data-on:click="$open = false; document.getElementById('player-video')?.pause()"></div>
-		<div class="relative w-full max-w-6xl">
-			<div id="player-body" class="min-h-[30vh]"></div>
+		<div class="player-frame relative w-full max-w-6xl">
+			@PlayerEmpty()
 		</div>
 	</div>
 }
 
-templ PlayerBody(c store.Clip, newer, older *store.Clip, tracks []store.Track, vision bool) {
-	<div id="player-body" class="overflow-hidden rounded-3xl border border-white/10 bg-zinc-950 shadow-2xl shadow-black/60">
-		<div class="relative">
-			<video id="player-video" data-clip={ id(c.ID) } class="aspect-video max-h-[70vh] w-full bg-black" src={ "/media/" + id(c.ID) } controls autoplay playsinline preload="auto"></video>
-			<canvas id="player-boxes" class="pointer-events-none absolute inset-0 size-full" data-ignore-morph></canvas>
-		</div>
+templ PlayerEmpty() {
+	<div id="player-body" class="min-h-[30vh]"></div>
+}
+
+// PlayerFound lists what was found in the clip, or says why there is nothing.
+templ PlayerFound(c store.Clip, tracks []store.Track, vision bool) {
+	<div id="player-found">
+		if len(tracks) > 0 && c.Duration > 0 {
+			<div class="strip" title="When something was in view: click to go there">
+				for i, t := range tracks {
+					<button type="button" class={ "mark", "track-" + string(t.Kind) } style={ markPlace(t, c.Duration) } data-on:click={ seekTo(t.Start) } aria-label={ "Go to " + TrackName(tracks, i) + " at " + at(t.Start) }></button>
+				}
+			</div>
+		}
 		if len(tracks) > 0 {
 			<div class="flex items-center gap-2 border-b border-white/5 p-3 sm:px-5">
 				<div class="no-scrollbar flex min-w-0 flex-1 gap-2 overflow-x-auto">
 					for i, t := range tracks {
 						<button type="button" class="track" data-on:click={ seekTo(trackStart(t)) } title={ "Go to " + at(trackStart(t)) }>
 							if t.HasFace {
-								<img src={ "/faces/" + id(t.ID) } alt="" class="size-10 rounded-full object-cover"/>
+								<img src={ "/faces/" + id(t.ID) + "?v=" + id(t.FaceAt.Milliseconds()) } alt="" class="size-10 rounded-full object-cover"/>
 							} else {
 								<span class={ "mx-1.5 size-2.5 rounded-full", "track-" + string(t.Kind) }></span>
 							}
@@ -300,9 +390,27 @@ templ PlayerBody(c store.Clip, newer, older *store.Clip, tracks []store.Track, v
 				</div>
 				<button id="btn-boxes" type="button" class="chip" aria-pressed="true" title="Show or hide the boxes (b)">Boxes</button>
 			</div>
-		} else if vision && c.Seen.State == 0 {
-			<p class="border-b border-white/5 px-4 py-3 text-xs text-zinc-500 sm:px-5">Not searched for people yet. This happens in the background.</p>
+		} else if vision && c.Seen.Waiting() {
+			<p class="border-b border-white/5 px-4 py-3 text-xs text-zinc-500 sm:px-5">Not searched for people and movement yet. This happens in the background.</p>
+		} else if vision && c.Seen.Done() && c.Trigger() != "manual" && c.Trigger() != "sound" {
+			<div class="border-b border-amber-400/20 bg-amber-400/10 px-4 py-3 sm:px-5">
+				<p class="text-sm font-semibold text-amber-200">Nothing moves in this clip</p>
+				<p class="mt-0.5 text-xs text-amber-100/70">Recording starts about 10 seconds after the camera sees something. Whatever set this off had probably gone by then.</p>
+			</div>
 		}
+	</div>
+}
+
+templ PlayerBody(c store.Clip, newer, older *store.Clip, tracks []store.Track, vision, admin bool) {
+	<div id="player-body" class="overflow-hidden rounded-3xl border border-white/10 bg-zinc-950 shadow-2xl shadow-black/60">
+		<div class="relative">
+			<video id="player-video" data-clip={ id(c.ID) } class="aspect-video max-h-[70vh] w-full bg-black" src={ mediaURL(c) } poster={ poster(c) } controls autoplay playsinline preload="auto"></video>
+			<canvas id="player-boxes" class="pointer-events-none absolute inset-0 size-full" data-ignore-morph></canvas>
+			<button type="button" class="player-x" aria-label="Close" data-on:click="document.getElementById('btn-close').click()">
+				@iconX("size-5")
+			</button>
+		</div>
+		@PlayerFound(c, tracks, vision)
 		<div class="flex flex-wrap items-center justify-between gap-4 p-4 sm:p-5">
 			<div class="min-w-0">
 				<p class="text-xs font-medium uppercase tracking-[0.14em] text-signal">{ c.DeviceName() }</p>
@@ -316,7 +424,7 @@ templ PlayerBody(c store.Clip, newer, older *store.Clip, tracks []store.Track, v
 					}
 				</p>
 			</div>
-			<div class="flex items-center gap-2">
+			<div class="player-actions flex flex-wrap items-center gap-2">
 				if older != nil {
 					<button id="btn-older" type="button" class="icon-btn" title="Older clip ([)" data-on:click={ playAction(*older) }>
 						@iconChevron("size-5 rotate-180")
@@ -335,10 +443,15 @@ templ PlayerBody(c store.Clip, newer, older *store.Clip, tracks []store.Track, v
 						@iconChevron("size-5")
 					</button>
 				}
-				@KeepButton(c)
-				<a class="icon-btn" href={ templ.SafeURL("/media/" + id(c.ID) + "?download=1") } title="Download">
+				if admin {
+					@KeepButton(c)
+				}
+				<a class="icon-btn" href={ templ.SafeURL(mediaURL(c) + "&download=1") } title="Download">
 					@iconDownload("size-5")
 				</a>
+				if admin {
+					@DeleteButton(c)
+				}
 				<button id="btn-close" type="button" class="icon-btn" title="Close (Esc)" data-on:click="$open = false; document.getElementById('player-video')?.pause()">
 					@iconX("size-5")
 				</button>
@@ -378,6 +491,10 @@ templ iconDownload(class string) {
 
 templ iconKeep(class string, on bool) {
 	<svg class={ class } viewBox="0 0 24 24" fill={ map[bool]string{true: "currentColor", false: "none"}[on] } stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 4h11a1 1 0 0 1 1 1v15l-6.5-4.5L5.5 20V5a1 1 0 0 1 1-1Z"></path></svg>
+}
+
+templ iconTrash(class string) {
+	<svg class={ class } viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6.5h15M9 6.5V4.5h6v2M6.5 6.5l.8 13h9.4l.8-13M10 10.5v5M14 10.5v5"></path></svg>
 }
 
 templ iconX(class string) {

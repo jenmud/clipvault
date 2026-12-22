@@ -36,7 +36,8 @@ type Config struct {
 	VisionFPS     float64 // pictures examined per second of video
 	VisionThreads int     // processor cores to use for it
 
-	Auth      bool          // ask for the password
+	Auth      bool          // ask people to sign in
+	Tunnel    string        // host of cloudflared, trusted to say who a visitor is
 	MaxBytes  int64         // delete the oldest clips above this size; 0 = no limit
 	MinFree   int64         // warn when the disk has less room than this
 	Quiet     time.Duration // warn when a camera reports nothing for this long; 0 = never
@@ -90,6 +91,7 @@ func Load() (Config, error) {
 	default:
 		return c, fmt.Errorf("CLIPVAULT_AUTH must be on or off, not %q", a)
 	}
+	c.Tunnel = env("CLIPVAULT_TUNNEL_HOST", "")
 	c.Alerts = alert.Config{Ntfy: env("CLIPVAULT_NTFY_URL", ""), NtfyToken: env("CLIPVAULT_NTFY_TOKEN", ""), Webhook: env("CLIPVAULT_ALERT_WEBHOOK", "")}
 	if err := c.Alerts.Validate(); err != nil {
 		return c, err

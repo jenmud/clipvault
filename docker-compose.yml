@@ -1,0 +1,56 @@
+# ClipVault and a Cloudflare tunnel to it. README.md, "Docker and Cloudflare", has the steps.
+# Settings come from .env, the same file as without Docker.
+# Stop any other ClipVault first: two on one Pub/Sub subscription miss each other's events.
+
+name: clipvault
+
+services:
+  clipvault:
+    build: .
+    image: clipvault
+    restart: unless-stopped
+    stop_grace_period: 45s # finish the clip that is being recorded
+    user: "${CLIPVAULT_UID:-1000}:${CLIPVAULT_GID:-1000}" # who owns the two folders below
+    env_file: .env
+    environment:
+      CLIPVAULT_ADDR: ":8090"
+      CLIPVAULT_DATA_DIR: /data
+      CLIPVAULT_AUTH: "on" # it is on the internet: never without signing in
+      CLIPVAULT_TUNNEL_HOST: cloudflared # so that wrong passwords count against the visitor, not the tunnel
+      CLOUDFLARE_TUNNEL_TOKEN: "" # not its business
+    volumes:
+      - type: bind
+        source: ${CLIPVAULT_DATA_DIR:?set it in .env}
+        target: /data
+        bind: { create_host_path: false }
+      # The same path inside as outside: ClipVault knows its clips by their full path.
+      - type: bind
+        source: ${CLIPVAULT_RECORDINGS_DIR:?set it in .env, as a full path}
+        target: ${CLIPVAULT_RECORDINGS_DIR}
+        bind: { create_host_path: false }
+      - /etc/localtime:/etc/localtime:ro
+    ports:
+      # Only this machine. CLIPVAULT_LISTEN=8090 opens it to your network; Docker's ports go around ufw.
+      - "${CLIPVAULT_LISTEN:-127.0.0.1:8090}:8090"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8090 && printf 'GET /healthz HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ' 200 ' <&3"]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      start_interval: 2s
+
+  cloudflared:
+    image: cloudflare/cloudflared:2026.12.2
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?set it in .env, from the Cloudflare dashboard}
+    depends_on:
+      clipvault: { condition: service_healthy }
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]

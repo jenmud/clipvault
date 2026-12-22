@@ -2,6 +2,7 @@ package purge
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -148,5 +149,72 @@ func TestKeptAndLimit(t *testing.T) {
 	}
 	if _, err := st.Get(ctx, ids["a"]); err != nil {
 		t.Error("clip forgotten", err)
+	}
+}
+
+func TestDeleteOne(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	st, err := store.Open(filepath.Join(t.TempDir(), "db.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	add := func(p string) (int64, string) {
+		os.WriteFile(p, []byte("x"), 0o644)
+		thumb := filepath.Join(t.TempDir(), "thumb.jpg")
+		os.WriteFile(thumb, []byte("x"), 0o644)
+		id, err := st.Upsert(ctx, store.Clip{Path: p, Device: "cam", Filename: filepath.Base(p), Size: 1, RecordedAt: time.Now(), ModTime: time.Now(), Thumb: thumb})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id, thumb
+	}
+	there := func(p string) bool { _, err := os.Stat(p); return err == nil }
+	b := events.NewBroker()
+	ch, stop := b.Subscribe()
+	defer stop()
+	p := New(library.New(root, st.SomePaths), st, b, 24*time.Hour, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	path := filepath.Join(root, "new.mp4") // younger than the minimum age: that is for purges
+	id, thumb := add(path)
+	st.SetKept(ctx, id, true)
+	if err := p.Delete(ctx, id); !errors.Is(err, ErrKept) || !there(path) {
+		t.Error("kept clip:", err)
+	}
+	st.SetKept(ctx, id, false)
+	if err := p.Delete(ctx, id); err != nil || there(path) || there(thumb) {
+		t.Error("not deleted:", err)
+	}
+	if _, err := st.Get(ctx, id); !errors.Is(err, store.ErrNotFound) {
+		t.Error("still listed:", err)
+	}
+	if len(ch) != 1 {
+		t.Fatalf("%d events", len(ch))
+	}
+	if e := <-ch; e.Kind != events.Removed || len(e.IDs) != 1 || e.IDs[0] != id {
+		t.Errorf("event %+v", e)
+	}
+	if err := p.Delete(ctx, id); err != nil {
+		t.Error("already gone:", err)
+	}
+
+	outside := filepath.Join(t.TempDir(), "elsewhere.mp4")
+	id, _ = add(outside)
+	if err := p.Delete(ctx, id); err == nil || !there(outside) {
+		t.Error("deleted outside the recordings folder")
+	}
+	st.DeleteID(ctx, id) // seeing it on disk would vouch for the folder
+
+	id, _ = add(filepath.Join(root, "away.mp4"))
+	if err := os.Rename(root, root+"-away"); err != nil {
+		t.Fatal(err)
+	}
+	os.Mkdir(root, 0o755) // the bare mount point
+	if err := p.Delete(ctx, id); err == nil {
+		t.Error("deleted from an unplugged drive")
+	}
+	if _, err := st.Get(ctx, id); err != nil {
+		t.Error("clip forgotten:", err)
 	}
 }
