@@ -53,7 +53,9 @@ func TestSizeChange(t *testing.T) {
 		return ff(t, "-f", "lavfi", "-i", "testsrc2=s="+size+":r=15", "-t", secs, "-pix_fmt", "yuv420p", "-c:v", "libx264",
 			"-profile:v", "baseline", "-preset", "ultrafast", "-g", "15", "-bsf:v", "h264_mp4toannexb", "-f", "h264", "-")
 	}
+	total := 0.0 // seconds saved by the last run
 	run := func(t *testing.T, video []byte) []string {
+		total = 0
 		g, r, root := setup(t)
 		g.h264, r.opt.Max = video, time.Minute
 		if _, err := r.Once(context.Background(), "Front Door", 11*time.Second); err != nil {
@@ -64,7 +66,7 @@ func TestSizeChange(t *testing.T) {
 		}
 		clips, _ := filepath.Glob(filepath.Join(root, "*", "*.mp4"))
 		var sizes []string
-		for _, c := range clips {
+		for i, c := range clips {
 			out, err := exec.Command("ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "frame=width,height", "-of", "csv=p=0", c).Output()
 			if err != nil {
 				t.Fatal(err)
@@ -77,7 +79,8 @@ func TestSizeChange(t *testing.T) {
 			_, secs := probe(t, c)
 			sizes = append(sizes, all[0])
 			t.Log(filepath.Base(c), all[0], secs)
-			if all[0] == "1280,720" && secs < 3 {
+			total += secs
+			if i == len(clips)-1 && secs < 3 {
 				t.Errorf("the clip ended early, after %.1fs", secs)
 			}
 		}
@@ -87,6 +90,14 @@ func TestSizeChange(t *testing.T) {
 	t.Run("short starts are replaced", func(t *testing.T) {
 		if got := run(t, slices.Concat(small, blip, small, full)); !slices.Equal(got, []string{"1280,720"}) {
 			t.Error(got)
+		}
+	})
+	t.Run("nothing is lost once it is under way", func(t *testing.T) {
+		shortStart = 1500 * time.Millisecond
+		defer func() { shortStart = 10 * time.Second }()
+		got := run(t, slices.Concat(pic("1280x720", "4"), pic("640x360", "1"), full))
+		if !slices.Equal(got, []string{"1280,720", "640,360", "1280,720"}) || total < 9.3 {
+			t.Errorf("%v, %.1fs of about 10", got, total)
 		}
 	})
 	t.Run("a long one is kept", func(t *testing.T) {

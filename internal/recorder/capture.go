@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/pion/rtp"
@@ -21,9 +22,10 @@ const (
 	settleTime   = 500 * time.Millisecond // a picture size must hold this long before a clip starts
 )
 
-// shortStart is how long a clip may be and still be replaced when the picture size changes. Nest
-// cameras send a small picture for up to about five seconds, sometimes switching back once, and
-// those scraps would otherwise become clips of their own. Lowered in tests.
+// shortStart is how long the start of a recording may be and still be replaced when the picture
+// size changes. Nest cameras send a small picture for up to about five seconds, sometimes switching
+// back once, and those scraps would otherwise become clips of their own. After that everything is
+// kept, however short. Lowered in tests.
 var shortStart = 10 * time.Second
 
 // sizeGate follows the parameter sets of the pictures. The camera starts with a small picture
@@ -104,7 +106,7 @@ func capture(ctx context.Context, s *nest.Stream, name func(later time.Duration)
 				if werr = closeFile(); werr != nil {
 					return
 				}
-				if short = length < shortStart; !short {
+				if short = len(saved) == 0 && length < shortStart; !short {
 					saved = append(saved, path)
 				}
 				begin = at
@@ -117,13 +119,16 @@ func capture(ctx context.Context, s *nest.Stream, name func(later time.Duration)
 					}
 					return
 				}
-				if !sizes.ready() {
+				if !sizes.ready() && len(saved) == 0 { // once under way, waiting would leave a gap
 					return
 				}
 				if first.IsZero() {
 					first = at
 				} else if !short {
-					path = name(at.Sub(first))
+					later := at.Sub(first)
+					for path = name(later); slices.Contains(saved, path); path = name(later) {
+						later += time.Second // names only go down to the second
+					}
 				}
 				if file, werr = os.Create(path); werr != nil { // replaces a short start
 					return
