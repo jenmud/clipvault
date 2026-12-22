@@ -275,7 +275,7 @@ The task's check is a dry run, so a night with nothing to delete shows as *uncha
 3. Stop any ClipVault that runs without Docker, or the two will miss each other's events. Then:
 
    ```bash
-   docker compose build
+   make docker  # builds the image, on this machine only
    docker compose run --rm --no-deps clipvault password  # only if there is no user yet
    docker compose up -d
    ```
@@ -288,4 +288,4 @@ The task's check is a dry run, so a night with nothing to delete shows as *uncha
 - The tunnel ends at Cloudflare, which could therefore see the pages and clips that pass through. Live video goes from Google to the browser and not through the tunnel.
 - Cloudflare's terms limit serving video through its CDN on plans below Enterprise. They don't mention tunnels, and a few people watching their own clips is little traffic, but it can restrict an account.
 - For a second lock, put a Cloudflare Access application in front of the address.
-- `docker compose logs -f` shows what both are doing. After an update: `docker compose up -d --build`.
+- `docker compose logs -f` shows what both are doing. After an update: `make docker`, then `docker compose up -d`.

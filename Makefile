@@ -1,4 +1,5 @@
 BIN := bin
+IMAGE := clipvault
 
 MODELS := internal/vision/models
 ZOO := https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models
@@ -11,7 +12,7 @@ FF_linux-amd64 := linux64 254dbd9798cfd2248168239121a3385f06c6d41919051ebe11a531
 FF_linux-arm64 := linuxarm64 7bb6b61d7b6883f65ad77a674872e2884cbac6de4537bea9d7c99c99642c207c
 PACK := internal/ffmpeg/ffmpeg.gz
 
-.PHONY: all deps generate models build slim pack run dev test clean
+.PHONY: all deps generate models build slim pack docker run dev test clean
 
 all: generate build
 
@@ -65,6 +66,10 @@ build: models pack
 ## slim: the same without ffmpeg, which must then be installed on the machine
 slim: generate models
 	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o $(BIN)/clipvault ./cmd/clipvault
+
+## docker: build the image that docker-compose.yml runs. It stays on this machine.
+docker: generate
+	docker build -t $(IMAGE) .
 
 run: all
 	./$(BIN)/clipvault

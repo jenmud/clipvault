@@ -9,6 +9,7 @@ make deps                  # once: templ CLI, npm packages, go mod tidy
 make generate              # after editing .templ files, Tailwind classes or web/input.css
 make                       # generate + build bin/clipvault with ffmpeg packed in
 make slim                  # same without ffmpeg (uses the one on PATH)
+make docker                # build the clipvault image locally; nothing is pushed
 make test                  # go test ./...
 go vet ./... && gofmt -l cmd internal
 
