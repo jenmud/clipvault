@@ -116,6 +116,24 @@ After a clip is saved it is searched in the background, newest first, including 
 - It is fast on Intel and AMD processors with AVX2 (nearly all since 2015). Without it, and on ARM such as a Raspberry Pi, it works but is more than ten times slower; set `CLIPVAULT_VISION=off` there.
 - Boxes aren't drawn in the browser's own full-screen mode. On a phone, turn it on its side instead: the picture then fills the screen, boxes included.
 
+### What it looks like
+
+These are two public-domain photos, turned into six-second clips and run through `clipvault analyze`. They are not camera footage. Green boxes are people and orange boxes are dogs. Labels and scores are in the JSON output, not drawn on the picture.
+
+![A person walking three dogs on a wet street: three dogs and several people are boxed](docs/examples/people-and-dogs.jpg)
+
+Three dogs and ten people tracks in this clip. The walker's dogs are boxed in orange, and the people in the background, some of them small, are boxed in green. Each track is a person or dog seen across the clip, not a count at one moment.
+
+![Two people walking towards the camera, with two more people further back, all boxed](docs/examples/people-walking.jpg)
+
+Four people, two of them in front and two far back. The people in the distance are smaller, so their boxes are smaller and less exact.
+
+A photo of a parked car gets no box, because parked vehicles are ignored (see above). Cars that drive past are a case for a real clip, not for a still photo, so none is shown here.
+
+Sources, both CC0 (no rights reserved, no credit needed):
+- [Person walking three dogs on a wet street, Quebec City](https://commons.wikimedia.org/wiki/File:Person_walking_three_dogs_on_a_wet_street,_Quebec_City.jpg)
+- [Young people walking in the street, Hungary 2011](https://commons.wikimedia.org/wiki/File:Young_people_walking_in_the_street,_Hungary_2011.jpg)
+
 `clipvault analyze clip.mp4` prints what it finds as JSON. The two models are run by `internal/nn`, a small pure Go engine that supports just the operations they use. The models are YOLOX (Apache 2.0) and YuNet (MIT) from [OpenCV's model zoo](https://github.com/opencv/opencv_zoo).
 
 ## Connect your Nest cameras
