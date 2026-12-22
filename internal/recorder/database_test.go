@@ -24,7 +24,7 @@ func TestIntoDatabase(t *testing.T) {
 	defer db.Close()
 	v := &vault.Vault{Store: db, Media: r.media, Broker: events.NewBroker(), Log: r.log, Incoming: root}
 	r.opt.Saved = func(string) { v.Sweep(ctx) }
-	path, err := r.Once(ctx, "Front Door", 3*time.Second)
+	path, err := r.Once(ctx, "Front Door", 4*time.Second) // a clip starts about a second after the request
 	if err != nil {
 		t.Fatal(err)
 	}

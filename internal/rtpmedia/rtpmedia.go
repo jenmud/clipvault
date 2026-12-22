@@ -70,9 +70,10 @@ const (
 
 // Frame is one picture, as length-prefixed NAL units the way MP4 stores them.
 type Frame struct {
-	Time uint32 // RTP timestamp, 90 kHz
-	Key  bool
-	Data []byte
+	Time     uint32 // RTP timestamp, 90 kHz
+	Key      bool
+	Data     []byte
+	SPS, PPS []byte // the parameter sets this picture uses; the camera can change them
 }
 
 // H264 assembles frames. After a loss it stays silent until the next keyframe: the frames in
@@ -176,7 +177,7 @@ func (h *H264) finish(emit func(Frame)) {
 		h.synced = true
 	}
 	if h.synced {
-		emit(Frame{Time: h.time, Key: h.key, Data: h.data})
+		emit(Frame{Time: h.time, Key: h.key, Data: h.data, SPS: h.SPS, PPS: h.PPS})
 	}
 }
 

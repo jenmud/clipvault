@@ -1,6 +1,7 @@
 package recorder
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -17,7 +18,33 @@ const (
 	firstPicture = 20 * time.Second       // give up if no video arrives
 	stallAfter   = 15 * time.Second       // end the clip if the video stops
 	lossWait     = 300 * time.Millisecond // time for a lost packet to be sent again
+	settleTime   = 500 * time.Millisecond // a picture size must hold this long before a clip starts
 )
+
+// sizeGate follows the parameter sets of the pictures. The camera starts with a small picture
+// and then switches to its full size, and a file can only hold one size: iPhones freeze when
+// the size changes inside a clip.
+type sizeGate struct {
+	sps, pps []byte
+	since    uint32 // RTP time the current size began, 90 kHz
+	now      uint32 // RTP time of the latest picture
+}
+
+// see notes a picture and reports whether its size differs from the picture before.
+func (g *sizeGate) see(f rtpmedia.Frame) bool {
+	changed := !bytes.Equal(g.sps, f.SPS) || !bytes.Equal(g.pps, f.PPS)
+	if changed {
+		g.sps, g.pps, g.since = f.SPS, f.PPS, f.Time
+	}
+	g.now = f.Time
+	return changed
+}
+
+// ready reports whether the current size has held long enough to start a clip with it.
+// RTP time wraps around, so the difference is taken in uint32.
+func (g *sizeGate) ready() bool {
+	return g.now-g.since >= uint32(settleTime.Seconds()*mp4.VideoRate)
+}
 
 // capture writes the stream to path as fragmented MP4 until ctx ends, the stream drops or
 // stalls. An error means nothing usable was saved.
@@ -29,11 +56,14 @@ func capture(ctx context.Context, s *nest.Stream, path string) error {
 		start time.Time
 		last  = time.Now()
 
-		video  = rtpmedia.Reorder{MaxWait: lossWait}
-		sound  = rtpmedia.Reorder{MaxWait: lossWait}
-		frames = rtpmedia.H264{SPS: s.SPS, PPS: s.PPS}
-		vclock = clock{rate: mp4.VideoRate}
-		aclock clock
+		video    = rtpmedia.Reorder{MaxWait: lossWait}
+		sound    = rtpmedia.Reorder{MaxWait: lossWait}
+		frames   = rtpmedia.H264{SPS: s.SPS, PPS: s.PPS}
+		vclock   = clock{rate: mp4.VideoRate}
+		aclock   clock
+		sizes    sizeGate
+		asked    bool // a keyframe has been requested for the current size
+		switched bool // the picture size changed during the clip: it ends here
 	)
 	if s.Audio != nil {
 		aclock.rate = s.Audio.Rate
@@ -42,15 +72,32 @@ func capture(ctx context.Context, s *nest.Stream, path string) error {
 
 	onFrame := func(at time.Time) func(rtpmedia.Frame) {
 		return func(f rtpmedia.Frame) {
-			if werr != nil {
+			if werr != nil || switched {
 				return
 			}
-			if out == nil { // the first frame is always a keyframe
+			changed := sizes.see(f)
+			if changed {
+				asked = false
+			}
+			if out == nil { // wait for a keyframe of a size that has settled
+				if !f.Key {
+					if sizes.ready() && !asked { // do not wait for the camera's next keyframe
+						asked = true
+						s.RequestKeyframe()
+					}
+					return
+				}
+				if !sizes.ready() {
+					return
+				}
 				if file, werr = os.Create(path); werr != nil {
 					return
 				}
-				out = mp4.NewWriter(file, frames.SPS, frames.PPS, s.Audio)
+				out = mp4.NewWriter(file, f.SPS, f.PPS, s.Audio)
 				start = at
+			} else if changed {
+				switched = true // the next clip starts with the new size
+				return
 			}
 			last = at
 			werr = out.Video(vclock.at(f.Time, 0), f.Key, f.Data)
@@ -79,7 +126,7 @@ func capture(ctx context.Context, s *nest.Stream, path string) error {
 	defer tick.Stop()
 	var ended error
 loop:
-	for werr == nil {
+	for werr == nil && !switched {
 		select {
 		case <-ctx.Done():
 			ended = ctx.Err()
@@ -104,7 +151,7 @@ loop:
 			}
 		}
 	}
-	for werr == nil { // what arrived before the end
+	for werr == nil && !switched { // what arrived before the end
 		select {
 		case p := <-s.Packets:
 			take(p)
