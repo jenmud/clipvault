@@ -322,3 +322,39 @@ func TestUsersPage(t *testing.T) {
 		t.Error("bob is still in after being removed", code, body)
 	}
 }
+
+func TestHTTPSThroughTunnel(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	st, err := store.Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	b := events.NewBroker()
+	try := func(tunnel, method, proto string) *httptest.ResponseRecorder {
+		s := New(config.Config{Auth: true, Tunnel: tunnel}, st, b, purge.New(library.New(t.TempDir(), st.SomePaths), st, b, time.Hour, log), auth.New(st),
+			func() recorder.Status { return recorder.Status{} }, func() []health.Problem { return nil }, log)
+		r := httptest.NewRequest(method, "/login?next=/users", nil)
+		r.Host = "clips.example"
+		if proto != "" {
+			r.Header.Set("X-Forwarded-Proto", proto)
+		}
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, r)
+		return w
+	}
+	if w := try("cloudflared", "GET", "http"); w.Code != 308 || w.Header().Get("Location") != "https://clips.example/login?next=/users" {
+		t.Error("page over http:", w.Code, w.Header())
+	}
+	if w := try("cloudflared", "POST", "http"); w.Code != 403 {
+		t.Error("password over http:", w.Code)
+	}
+	if w := try("cloudflared", "GET", "https"); w.Code != 200 || w.Header().Get("Strict-Transport-Security") == "" {
+		t.Error("https:", w.Code, w.Header())
+	}
+	for _, x := range [][2]string{{"cloudflared", ""}, {"", "http"}, {"", ""}} { // at home, or behind another proxy
+		if w := try(x[0], "GET", x[1]); w.Code != 200 || w.Header().Get("Strict-Transport-Security") != "" {
+			t.Error(x, w.Code, w.Header())
+		}
+	}
+}

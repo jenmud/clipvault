@@ -26,6 +26,22 @@ func (s *Server) guard(next http.Handler) http.Handler {
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "same-origin")
+		h.Set("Content-Security-Policy", "frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
+		// The tunnel's address has HTTPS, so nothing, least of all a password, should go without it.
+		// Only with a tunnel: at home the page may well be on plain HTTP.
+		if s.cfg.Tunnel != "" {
+			switch r.Header.Get("X-Forwarded-Proto") {
+			case "https":
+				h.Set("Strict-Transport-Security", "max-age=31536000")
+			case "http":
+				if r.Method != http.MethodGet && r.Method != http.MethodHead {
+					http.Error(w, "use https", http.StatusForbidden)
+					return
+				}
+				http.Redirect(w, r, "https://"+r.Host+r.URL.RequestURI(), http.StatusPermanentRedirect)
+				return
+			}
+		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.URL.Path != "/api/webhooks/purge" && !auth.SameOrigin(r) {
 			http.Error(w, "this request came from another site", http.StatusForbidden)
 			return
