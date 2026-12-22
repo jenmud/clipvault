@@ -11,7 +11,7 @@ Records Google Nest cameras when they see something, and shows the clips on a we
 
 ## Quick start
 
-You need Go 1.24+, Node, make, curl, tar and xz. No C compiler.
+You need Go 1.27.5+, Node, make, curl, tar and xz. No C compiler.
 
 ```bash
 make deps                 # templ, Tailwind and go.sum

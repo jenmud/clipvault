@@ -2,7 +2,7 @@
 #   docker run -it --rm -v clipvault-data:/data clipvault password
 #   docker run -it --rm --env-file .env -v clipvault-data:/data -v /path/to/recordings:/recordings clipvault connect
 # --env-file must not set CLIPVAULT_DATA_DIR or CLIPVAULT_RECORDINGS_DIR: they are fixed below.
-FROM golang:1.24-bookworm AS build
+FROM golang:1.27-bookworm AS build
 WORKDIR /src
 COPY go.mod go.sum* ./
 RUN go mod download
