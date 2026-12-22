@@ -1,0 +1,48 @@
+# ClipVault tasks for gorun (https://go-run.dev). Include this file from your Gorunfile;
+# see Gorunfile.example. It holds only tasks, so it also works as a git:: include.
+#
+# Set these where gorun runs (its environment, or a .env file beside it):
+#   CLIPVAULT_WEBHOOK_TOKEN   the same value ClipVault has
+#   CLIPVAULT_URL             default http://127.0.0.1:8090
+
+[tasks.clipvault-purge]
+description = "Delete security clips older than two weeks"
+details = "Calls ClipVault's purge webhook. The check is a dry run: with nothing old enough to delete, the task ends unchanged."
+local = true
+rerun = "safe"
+timeout = "10m"
+retries = 2
+retry_delay = "30s"
+vars = { days = 14 }
+
+# Dry run first. Exit 0 (unchanged) only when ClipVault answers that nothing matches.
+check = '''
+url="${CLIPVAULT_URL:-http://127.0.0.1:8090}/api/webhooks/purge"
+body="{\"older_than_days\": $CLIPVAULT_DAYS, \"dry_run\": true}"
+if command -v curl >/dev/null; then
+  out=$(printf 'Authorization: Bearer %s\n' "$CLIPVAULT_WEBHOOK_TOKEN" | curl -sS --fail -H @- -d "$body" "$url") || exit 1
+else
+  out=$(wget -qO- --header "Authorization: Bearer $CLIPVAULT_WEBHOOK_TOKEN" --post-data "$body" "$url") || exit 1
+fi
+echo "$out"
+case "$out" in *'"matched":0,'*) exit 0 ;; *) exit 1 ;; esac
+'''
+
+# Fails if ClipVault can't be reached, refuses, or couldn't delete some of the clips.
+cmd = '''
+[ -n "$CLIPVAULT_WEBHOOK_TOKEN" ] || { echo "CLIPVAULT_WEBHOOK_TOKEN is not set where gorun runs" >&2; exit 1; }
+url="${CLIPVAULT_URL:-http://127.0.0.1:8090}/api/webhooks/purge"
+body="{\"older_than_days\": $CLIPVAULT_DAYS}"
+if command -v curl >/dev/null; then
+  out=$(printf 'Authorization: Bearer %s\n' "$CLIPVAULT_WEBHOOK_TOKEN" | curl -sS --fail -H @- -d "$body" "$url") || exit 1
+else
+  out=$(wget -qO- --header "Authorization: Bearer $CLIPVAULT_WEBHOOK_TOKEN" --post-data "$body" "$url") || exit 1
+fi
+echo "$out"
+case "$out" in *'"errors":'*) echo "some clips could not be deleted" >&2; exit 1 ;; esac
+'''
+
+[tasks.clipvault-purge.envvars]
+CLIPVAULT_URL = "${CLIPVAULT_URL}"
+CLIPVAULT_WEBHOOK_TOKEN = "${CLIPVAULT_WEBHOOK_TOKEN}"
+CLIPVAULT_DAYS = "{{ .vars.days }}"

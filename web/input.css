@@ -1,0 +1,80 @@
+@import "tailwindcss";
+
+/* Scan templ views for class names. */
+@source "../internal/web/views";
+
+@theme {
+  --color-ink: #08090b;
+  --color-signal: #34d399; /* live / accent green */
+  --font-sans: "Inter", "InterVariable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Inter Display", "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+
+@layer base {
+  html { color-scheme: dark; }
+  button:disabled { cursor: default; opacity: .35; }
+}
+
+@layer components {
+  .bg-grid {
+    background-image:
+      linear-gradient(to right, rgb(255 255 255 / 0.025) 1px, transparent 1px),
+      linear-gradient(to bottom, rgb(255 255 255 / 0.025) 1px, transparent 1px);
+    background-size: 48px 48px;
+    mask-image: radial-gradient(ellipse at top, black 30%, transparent 75%);
+  }
+  .bg-glow {
+    background:
+      radial-gradient(600px 260px at 15% 0%, rgb(52 211 153 / 0.14), transparent 70%),
+      radial-gradient(520px 240px at 85% 0%, rgb(34 211 238 / 0.10), transparent 70%);
+  }
+
+  .chip {
+    @apply inline-flex shrink-0 items-center gap-2 rounded-full border border-white/10 bg-white/[0.03]
+      px-3.5 py-1.5 text-sm font-medium whitespace-nowrap text-zinc-400 transition
+      hover:border-white/20 hover:text-white;
+  }
+  .chip-count { @apply rounded-full bg-white/10 px-1.5 text-[11px] tabular-nums text-zinc-300; }
+  .chip-on { @apply border-transparent bg-white text-zinc-950 hover:text-zinc-950; }
+  .chip-on .chip-count { @apply bg-zinc-950/10 text-zinc-700; }
+
+  .seen-tab { @apply shrink-0 rounded-lg px-3 py-1 text-sm font-medium text-zinc-500 transition hover:text-white; }
+  .seen-on { @apply bg-white/10 text-white; }
+
+  .track { @apply flex shrink-0 items-center gap-2 rounded-full border border-white/10 bg-white/[0.03] py-1 pr-4 pl-1 transition hover:border-white/25 hover:bg-white/10; }
+  .track-person { background: #34d399; }
+  .track-vehicle { background: #60a5fa; }
+  .track-animal { background: #fbbf24; }
+  #btn-boxes[aria-pressed="true"] { @apply border-transparent bg-white text-zinc-950; }
+
+  .clip-card { @apply rounded-2xl transition duration-300; }
+  .clip-card:hover { transform: translateY(-2px); }
+  .clip-fresh { animation: clip-in .7s cubic-bezier(.2,.8,.2,1) both; }
+
+  .icon-btn {
+    @apply grid size-10 place-items-center rounded-full border border-white/10 bg-white/[0.04] text-zinc-300
+      transition hover:border-white/25 hover:bg-white/10 hover:text-white;
+  }
+
+  .keep-on { @apply border-signal/40 bg-signal/15 text-signal hover:text-signal; }
+
+  .toast { animation: toast-in .35s cubic-bezier(.2,.8,.2,1) both; }
+
+  .no-scrollbar { scrollbar-width: none; }
+  .no-scrollbar::-webkit-scrollbar { display: none; }
+}
+
+@keyframes clip-in {
+  from { opacity: 0; transform: translateY(10px) scale(.97); box-shadow: 0 0 0 0 rgb(52 211 153 / .6); }
+  60%  { box-shadow: 0 0 0 6px rgb(52 211 153 / 0); }
+  to   { opacity: 1; transform: none; }
+}
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(12px) scale(.96); }
+  to   { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}

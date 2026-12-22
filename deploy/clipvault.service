@@ -1,0 +1,21 @@
+[Unit]
+Description=ClipVault security camera recorder and viewer
+After=network-online.target local-fs.target
+
+[Service]
+EnvironmentFile=/etc/clipvault.env
+ExecStart=/usr/local/bin/clipvault
+Restart=on-failure
+# Needs write access to the recordings folder. Run `clipvault password` and `clipvault connect` as this user too.
+User=clipvault
+StateDirectory=clipvault
+Environment=CLIPVAULT_DATA_DIR=/var/lib/clipvault
+NoNewPrivileges=true
+ProtectSystem=strict
+# The leading - lets ClipVault start without the drive, so that it can warn you about it.
+ReadWritePaths=-/run/media/home-assistance/www/recordings /var/lib/clipvault
+PrivateTmp=true
+TimeoutStopSec=45
+
+[Install]
+WantedBy=multi-user.target

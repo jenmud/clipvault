@@ -1,0 +1,21 @@
+# Copy to a Gorunfile, or move these parts into one you already have.
+title = "ClipVault"
+
+include = [
+  "clipvault.toml",   # path relative to this Gorunfile
+  # Once ClipVault is on GitHub and tagged, use this instead:
+  # "git::https://github.com/YOU/clipvault.git//integrations/gorun/clipvault.toml?ref=v0.1.0",
+]
+
+# Schedules run inside `gorun web`, not `gorun run`.
+[[schedule]]
+name = "clipvault-purge"
+description = "Delete security clips older than two weeks"
+target = "clipvault-purge"
+cron = "30 3 * * *"
+timezone = "Australia/Hobart"
+missed = "run"
+
+# The task is local, so it needs a server with no ssh table: the machine gorun runs on.
+[servers.hosts.localhost]
+tasks = []   # nothing by default: only the schedule or `gorun run clipvault-purge` runs it

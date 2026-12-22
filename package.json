@@ -1,0 +1,12 @@
+{
+  "name": "clipvault",
+  "private": true,
+  "scripts": {
+    "css": "tailwindcss -i web/input.css -o internal/web/assets/css/app.css --minify",
+    "css:watch": "tailwindcss -i web/input.css -o internal/web/assets/css/app.css --watch"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "^4.3.5",
+    "tailwindcss": "^4.3.5"
+  }
+}
