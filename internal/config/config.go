@@ -32,6 +32,9 @@ type Config struct {
 	ClipLength time.Duration         // keep recording this long after the last event
 	ClipMax    time.Duration         // longest single clip
 
+	Preroll        time.Duration // start clips this long before the event; 0 = off
+	PrerollCameras []string      // cameras whose stream stays open for that, or "all"
+
 	Vision        bool    // look for people, faces, vehicles and animals in clips
 	VisionFPS     float64 // pictures examined per second of video
 	VisionThreads int     // processor cores to use for it
@@ -115,6 +118,17 @@ func Load() (Config, error) {
 	}
 	if c.ClipMax <= 0 || c.ClipMax > nest.MaxStream {
 		return c, fmt.Errorf("clip-max must be between 1s and %s", nest.MaxStream)
+	}
+	if c.Preroll, err = time.ParseDuration(env("CLIPVAULT_PREROLL", "0")); err != nil || c.Preroll < 0 || c.Preroll > 30*time.Second {
+		return c, fmt.Errorf("CLIPVAULT_PREROLL must be a time up to 30s, such as 3s, or 0 for off")
+	}
+	for _, n := range strings.Split(env("CLIPVAULT_PREROLL_CAMERAS", ""), ",") {
+		if n = strings.TrimSpace(n); n != "" {
+			c.PrerollCameras = append(c.PrerollCameras, n)
+		}
+	}
+	if c.Preroll > 0 && len(c.PrerollCameras) == 0 { // not all by default: it drains batteries
+		return c, fmt.Errorf("CLIPVAULT_PREROLL needs CLIPVAULT_PREROLL_CAMERAS: name the cameras that are plugged in, or all")
 	}
 	if c.ClipLength <= 0 || c.ClipLength > c.ClipMax {
 		return c, fmt.Errorf("clip-length must be between 1s and clip-max (%s)", c.ClipMax)

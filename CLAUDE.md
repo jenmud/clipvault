@@ -58,6 +58,7 @@ store → events.Broker → web (SSE to browsers), vision.Worker, size limit
 
 - **Vision runs as a child process**: the worker starts this same binary as `clipvault analyze <clip>` at low priority. `analyze` must print only JSON on stdout.
 - **Live updates**: after changing the library, publish an `events.Event`. `web` turns it into Datastar patches. Subscribers that fall behind get a `Refresh`.
+- **Pre-roll** (`recorder/preroll.go`): with `CLIPVAULT_PREROLL` set, a camera's stream stays open and its last seconds stay in memory. A clip is a `tap` on that `feed`; without one it opens a stream of its own. A feed is extended, or replaced by one opened alongside it, before Google ends the session.
 - **Live view** is WebRTC between the browser and Google: `app.js` makes the offer, `web/live.go` → `recorder/live.go` → `nest/live.go` pass it on. No video goes through the server. The offer must list audio, video, data channel, in that order.
 - **Clips are known by their full path**, so `docker-compose.yml` mounts the recordings at the same path inside the container. Another path would forget keep marks and what was found.
 - **Never run two servers on one Pub/Sub subscription**, not even to try something: each event reaches only one of them, so the real one misses recordings. Leave `CLIPVAULT_NEST_*` unset, or use the fake Google in `recorder_test.go`.

@@ -222,7 +222,8 @@ func run(log *slog.Logger) error {
 }
 
 func newRecorder(cfg config.Config, dir *library.Folder, tools *media.Tools, box *vault.Vault, b *events.Broker, log *slog.Logger) *recorder.Recorder {
-	opt := recorder.Options{Root: cfg.RecordingsDir, Length: cfg.ClipLength, Max: cfg.ClipMax, Triggers: cfg.Triggers, Check: dir.Check}
+	opt := recorder.Options{Root: cfg.RecordingsDir, Length: cfg.ClipLength, Max: cfg.ClipMax, Triggers: cfg.Triggers, Check: dir.Check,
+		Preroll: cfg.Preroll, PrerollCameras: cfg.PrerollCameras}
 	if cfg.InDatabase {
 		opt.Root, opt.Check = box.Incoming, nil
 		// Stopping the server mustn't stop this. If it fails, the clip waits in the folder.

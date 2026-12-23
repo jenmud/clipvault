@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -28,6 +29,9 @@ type Options struct {
 	Triggers map[nest.Trigger]bool // events that start a clip
 	Check    func() error          // whether the recordings folder is really there
 	Saved    func(path string)     // told about every finished clip, if set
+
+	Preroll        time.Duration // start clips this long before the event; 0 = off
+	PrerollCameras []string      // names, or "all"; their streams stay open all the time
 }
 
 const (
@@ -79,6 +83,8 @@ type Recorder struct {
 	signIn  bool
 	heard   map[string]time.Time
 	gone    map[string]string
+	warm    map[string]*warm     // cameras whose stream stays open
+	ended   map[string]time.Time // the last picture of each camera's last clip
 }
 
 type camera struct {
@@ -92,12 +98,15 @@ type session struct {
 	until   time.Time
 	trigger nest.Trigger
 	wake    chan struct{}
+	closing bool        // recording is over and the clip is being saved
+	next    *nest.Event // came in meanwhile, and gets a clip of its own
 }
 
 func New(opt Options, n *nest.Client, m *media.Tools, b *events.Broker, log *slog.Logger) *Recorder {
 	return &Recorder{opt: opt, nest: n, media: m, broker: b, log: log,
 		cams: map[string]camera{}, active: map[string]*session{}, retryAt: map[string]time.Time{}, failed: map[string]string{},
-		fails: map[string]int{}, heard: map[string]time.Time{}, gone: map[string]string{}}
+		fails: map[string]int{}, heard: map[string]time.Time{}, gone: map[string]string{},
+		warm: map[string]*warm{}, ended: map[string]time.Time{}}
 }
 
 // Run listens for events until ctx ends, then waits for clips in progress to be saved.
@@ -116,6 +125,7 @@ func (r *Recorder) Run(ctx context.Context) {
 					return err
 				}
 				listed = time.Now()
+				r.keepWarm(ctx)
 			}
 			if healthy {
 				r.setOnline() // the pull below can sit quietly for a minute
@@ -220,7 +230,14 @@ func (r *Recorder) handle(ctx context.Context, e nest.Event) {
 		ignore("not one of the listed cameras")
 		return
 	}
-	if s := r.active[e.Device]; s != nil {
+	if s := r.active[e.Device]; s != nil && s.closing {
+		if s.next == nil {
+			s.next = &e
+		} else if e.Trigger.Rank() > s.next.Trigger.Rank() {
+			s.next.Trigger = e.Trigger
+		}
+		return
+	} else if s != nil {
 		s.until = now.Add(r.opt.Length)
 		if e.Trigger.Rank() > s.trigger.Rank() {
 			s.trigger = e.Trigger
@@ -235,12 +252,18 @@ func (r *Recorder) handle(ctx context.Context, e nest.Event) {
 		ignore("the last recording just failed")
 		return
 	}
+	r.begin(ctx, cam, e)
+}
+
+// begin records a clip in the background. The caller holds r.mu.
+func (r *Recorder) begin(ctx context.Context, cam camera, e nest.Event) {
+	now := time.Now()
 	s := &session{name: cam.Name, start: now, until: now.Add(r.opt.Length), trigger: e.Trigger, wake: make(chan struct{}, 1)}
 	r.active[e.Device] = s
 	r.wg.Add(1)
 	go func() {
 		defer r.wg.Done()
-		path, err := r.record(ctx, cam, s, e.At)
+		path, span, err := r.record(ctx, cam, s, e.At)
 		r.mu.Lock()
 		delete(r.active, e.Device)
 		if err != nil && ctx.Err() == nil {
@@ -251,36 +274,55 @@ func (r *Recorder) handle(ctx context.Context, e nest.Event) {
 		} else if err == nil {
 			delete(r.failed, e.Device)
 			delete(r.fails, e.Device)
-			r.log.Info("clip saved", "camera", cam.Name, "path", path)
+			r.log.Info("clip saved", "camera", cam.Name, "path", path, "clip_starts_after_event", span.start.Sub(e.At).Round(100*time.Millisecond))
+			if s.next != nil && ctx.Err() == nil {
+				r.begin(ctx, cam, *s.next)
+			}
 		}
 		r.mu.Unlock()
 		r.changed()
 	}()
-	r.log.Info("recording", "camera", cam.Name, "trigger", e.Trigger)
+	r.log.Info("recording", "camera", cam.Name, "trigger", e.Trigger, "event_arrived_after", now.Sub(e.At).Round(100*time.Millisecond))
 	go r.changed()
 }
 
 // record saves one clip and returns its path.
-func (r *Recorder) record(ctx context.Context, cam camera, s *session, at time.Time) (string, error) {
+func (r *Recorder) record(ctx context.Context, cam camera, s *session, at time.Time) (string, span, error) {
+	var took span
 	if r.opt.Check != nil {
 		if err := r.opt.Check(); err != nil {
-			return "", err // or the clip would land on whatever disk is underneath
+			return "", took, err // or the clip would land on whatever disk is underneath
 		}
 	}
 	dir := filepath.Join(r.opt.Root, cam.dir)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
+		return "", took, err
 	}
-	stream, err := r.open(ctx, cam.Camera)
-	if err != nil {
-		return "", err
-	}
-	defer stream.Close()
-
-	// The clock for the clip starts once the stream is up.
-	opened := time.Now()
 	r.mu.Lock()
-	s.until = opened.Add(r.opt.Length)
+	w, want := r.warm[cam.ID], at.Add(-r.opt.Preroll)
+	if end := r.ended[cam.ID]; end.After(want) {
+		want = end // the clip before this one has the rest
+	}
+	r.mu.Unlock()
+	var from *tap
+	if w != nil {
+		from = w.tap(want)
+	}
+	// The clock for the clip starts once the stream is up.
+	var stream *nest.Stream
+	opened := time.Now()
+	if from != nil {
+		stream, at, opened = from.Stream, from.from, from.from
+	} else {
+		cold, err := r.open(ctx, cam.Camera)
+		if err != nil {
+			return "", took, err
+		}
+		defer cold.Close()
+		stream, opened = cold, time.Now()
+	}
+	r.mu.Lock()
+	s.until = time.Now().Add(r.opt.Length)
 	r.mu.Unlock()
 	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -288,17 +330,21 @@ func (r *Recorder) record(ctx context.Context, cam camera, s *session, at time.T
 		for {
 			r.mu.Lock()
 			end := s.until
-			r.mu.Unlock()
 			if limit := opened.Add(r.opt.Max); end.After(limit) {
 				end = limit
+			}
+			over := !time.Now().Before(end)
+			s.closing = s.closing || over // together with the check, so that no event falls in between
+			r.mu.Unlock()
+			if over {
+				cancel()
+				return
 			}
 			select {
 			case <-cctx.Done():
 				return
 			case <-s.wake:
 			case <-time.After(time.Until(end)):
-				cancel()
-				return
 			}
 		}
 	}()
@@ -306,14 +352,49 @@ func (r *Recorder) record(ctx context.Context, cam camera, s *session, at time.T
 	name := func(later time.Duration) string {
 		return filepath.Join(dir, at.Add(later).Local().Format("20060102-150405")+".mp4.part")
 	}
-	parts, err := capture(cctx, stream, name)
+	parts, took, err := capture(cctx, stream, from != nil && from.settled, name)
 	if len(parts) == 0 {
 		os.Remove(name(0))
-		return "", err
+	}
+	for from != nil {
+		from.Close()
+		// A stream that was kept open can reach its end in the middle of a clip. Go on with the
+		// one that replaced it.
+		used := from.feed
+		if cctx.Err() != nil || err != nil || len(parts) == 0 {
+			break
+		}
+		if from = w.tap(took.end); from == nil {
+			break
+		} else if from.feed == used {
+			from.Close()
+			break
+		}
+		at = from.from
+		for slices.Contains(parts, name(0)) {
+			at = at.Add(time.Second)
+		}
+		var more []string
+		var part span
+		more, part, err = capture(cctx, from.Stream, from.settled, name)
+		if len(more) == 0 {
+			os.Remove(name(0))
+			err = nil // what came before is good
+			from.Close()
+			break
+		}
+		parts, took.end = append(parts, more...), part.end
 	}
 	r.mu.Lock()
+	s.closing = true
+	if len(parts) > 0 {
+		r.ended[cam.ID] = took.end
+	}
 	trigger := s.trigger
 	r.mu.Unlock()
+	if len(parts) == 0 {
+		return "", took, err
+	}
 	var path string
 	for i, part := range parts {
 		out, ferr := r.finish(part, trigger)
@@ -321,11 +402,11 @@ func (r *Recorder) record(ctx context.Context, cam camera, s *session, at time.T
 			continue
 		}
 		if i < len(parts)-1 {
-			r.log.Info("the picture size changed, so this goes on in another clip", "camera", cam.Name, "path", out)
+			r.log.Info("the picture size or the stream changed, so this goes on in another clip", "camera", cam.Name, "path", out)
 		}
 		path = out
 	}
-	return path, err
+	return path, took, err
 }
 
 func (r *Recorder) open(ctx context.Context, cam nest.Camera) (*nest.Stream, error) {
@@ -414,7 +495,8 @@ func (r *Recorder) Once(ctx context.Context, name string, length time.Duration) 
 		if strings.EqualFold(c.Name, name) || c.dir == folder(name) {
 			r.opt.Length = length
 			now := time.Now()
-			return r.record(ctx, c, &session{trigger: nest.Manual, wake: make(chan struct{}, 1)}, now)
+			path, _, err := r.record(ctx, c, &session{trigger: nest.Manual, wake: make(chan struct{}, 1)}, now)
+			return path, err
 		}
 		names = append(names, c.Name)
 	}

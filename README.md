@@ -106,6 +106,17 @@ If you already have a Device Access project and OAuth client from Home Assistant
 
 **Nothing recorded?** Run with `CLIPVAULT_DEBUG=1` and walk past a camera. If you see `waiting for camera events` and nothing else, Google isn't sending events: check the topic in the Device Access Console and that the camera detects people in the Google Home app.
 
+## Starting clips before the event
+
+Google reports an event a few seconds late, and opening the stream takes a few more, so clips normally start about 10 seconds too late. To start them 3 seconds *before* the event:
+
+```bash
+CLIPVAULT_PREROLL=3s
+CLIPVAULT_PREROLL_CAMERAS="Front door camera, Backyard camera"
+```
+
+This keeps those cameras' streams open all day, with the last seconds in memory. Name only cameras that are plugged in: it drains a battery. Each uses about 20 GB of internet data a day at 2 Mbit/s. If a stream can't be kept open, that camera starts late again and the log says why. In the log, `clip_starts_after_event` should be negative.
+
 ## Watching live
 
 *Watch live* streams video from Google straight to your browser, not through ClipVault, so the browser must reach Google too. Google ends a session after five minutes; the page extends it while in view. Watching drains battery cameras. Cameras that only offer RTSP can't be watched in a browser, but still record.
@@ -144,6 +155,8 @@ Set these as environment variables. Flags work too.
 | `CLIPVAULT_NEST_EVENTS` | `person,motion,doorbell` | what starts a clip; `sound` is also available |
 | `CLIPVAULT_CLIP_LENGTH` | `1m` | keep recording this long after the last event |
 | `CLIPVAULT_CLIP_MAX` | `4m30s` | longest single clip |
+| `CLIPVAULT_PREROLL` | `0` *(off)* | start clips this long before the event, such as `3s` (up to `30s`); see below |
+| `CLIPVAULT_PREROLL_CAMERAS` | | cameras to do that for, by name, or `all`; needed with the setting above |
 | `CLIPVAULT_VISION` | `on` | `off` stops searching clips |
 | `CLIPVAULT_VISION_FPS` | `4` | pictures examined per second of video |
 | `CLIPVAULT_VISION_THREADS` | half the cores | processor cores to use |

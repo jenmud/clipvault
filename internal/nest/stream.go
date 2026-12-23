@@ -41,6 +41,7 @@ type Stream struct {
 	keyframe func()
 	media    func() // stops the media connection
 	hangup   func(context.Context) error
+	extend   func(context.Context) error
 	closed   sync.Once
 }
 
@@ -64,6 +65,31 @@ func (s *Stream) Err() error            { return s.err }
 
 // RequestKeyframe asks the camera for a full picture.
 func (s *Stream) RequestKeyframe() { s.keyframe() }
+
+// Extend gives the session five more minutes. Battery cameras refuse. Don't call it together with Close.
+func (s *Stream) Extend(ctx context.Context) error { return s.extend(ctx) }
+
+// Relay returns a second stream with packets that came out of s. It starts with old; the caller
+// passes on the rest with Feed and says with End when there is no more. Closing it leaves s open.
+func (s *Stream) Relay(old []Packet) *Stream {
+	ch := make(chan Packet, len(old)+4096)
+	for _, p := range old {
+		ch <- p
+	}
+	return &Stream{Packets: ch, packets: ch, done: make(chan struct{}), Audio: s.Audio, SPS: s.SPS, PPS: s.PPS,
+		keyframe: s.keyframe, media: func() {}, hangup: func(context.Context) error { return nil }}
+}
+
+// Feed passes a packet to a relay. It waits while the reader is far behind.
+func (s *Stream) Feed(p Packet) {
+	select {
+	case s.packets <- p:
+	case <-s.done:
+	}
+}
+
+// End ends a relay.
+func (s *Stream) End(err error) { s.finish(err) }
 
 // Close stops the media and tells Google the session is over.
 func (s *Stream) Close() {
@@ -206,6 +232,13 @@ func (c *Client) openWebRTC(ctx context.Context, cam Camera) (*Stream, error) {
 	s.hangup = func(ctx context.Context) error {
 		return c.command(ctx, cam.ID, "StopWebRtcStream", map[string]any{"mediaSessionId": r.Session}, nil)
 	}
+	s.extend = func(ctx context.Context) error {
+		id, err := c.ExtendLive(ctx, cam, r.Session)
+		if err == nil {
+			r.Session = id
+		}
+		return err
+	}
 	if err := pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: r.Answer}); err != nil {
 		s.Close()
 		return nil, err
@@ -224,6 +257,16 @@ func (c *Client) openRTSP(ctx context.Context, cam Camera) (*Stream, error) {
 	s := newStream()
 	s.hangup = func(ctx context.Context) error {
 		return c.command(ctx, cam.ID, "StopRtspStream", map[string]any{"streamExtensionToken": r.Token}, nil)
+	}
+	s.extend = func(ctx context.Context) error {
+		var n struct {
+			Token string `json:"streamExtensionToken"`
+		}
+		err := c.command(ctx, cam.ID, "ExtendRtspStream", map[string]any{"streamExtensionToken": r.Token}, &n)
+		if err == nil && n.Token != "" {
+			r.Token = n.Token
+		}
+		return err
 	}
 	if !strings.HasPrefix(r.URLs["rtspUrl"], "rtsp") {
 		s.Close()

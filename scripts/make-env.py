@@ -66,6 +66,10 @@ CLIPVAULT_NEST_SUBSCRIPTION=
 CLIPVAULT_NEST_EVENTS=person,motion,doorbell
 CLIPVAULT_CLIP_LENGTH=1m
 CLIPVAULT_CLIP_MAX=4m30s
+# Start clips before the event, such as 3s. Keeps the cameras' streams open all the time, which
+# uses about 20 GB a day each and drains batteries: name only cameras that are plugged in.
+CLIPVAULT_PREROLL=0
+CLIPVAULT_PREROLL_CAMERAS=
 
 # --- Web page and purge webhook ------------------------------------------
 # on = people sign in (create the first admin with: clipvault password)

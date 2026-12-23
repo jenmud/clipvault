@@ -44,6 +44,8 @@ type google struct {
 	opened  map[string]string
 	acks    int
 	revoked bool
+	refuse  bool // to extend streams
+	extends int
 }
 
 const proj = "enterprises/proj/devices/"
@@ -102,6 +104,14 @@ func (g *google) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			g.stopped[in.Params["mediaSessionId"]] = dev
 		case "StopRtspStream":
 			g.stopped[in.Params["streamExtensionToken"]] = dev
+		case "ExtendWebRtcStream":
+			g.extends++
+			if g.refuse {
+				g.mu.Unlock()
+				w.WriteHeader(400)
+				reply(map[string]any{"error": map[string]any{"code": 400, "message": "Extending is not supported", "status": "FAILED_PRECONDITION"}})
+				return
+			}
 		}
 		g.mu.Unlock()
 		switch name {

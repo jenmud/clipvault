@@ -53,15 +53,18 @@ func (g *sizeGate) ready() bool {
 	return g.now-g.since >= uint32(settleTime.Seconds()*mp4.VideoRate)
 }
 
+// span is when the first and last picture of a recording arrived.
+type span struct{ start, end time.Time }
+
 // capture writes the stream as fragmented MP4 until ctx ends, the stream drops or stalls, and
 // returns the files. There is more than one if the picture size changed well into the recording.
-// name gives the file for a clip that starts so long after the first. An error means that
-// something went wrong with the last file; those returned are still good.
-func capture(ctx context.Context, s *nest.Stream, name func(later time.Duration) string) ([]string, error) {
+// name gives the file for a clip that starts so long after the first. settled means that the
+// camera is past its small start-up picture. An error means that something went wrong with the
+// last file; those returned are still good.
+func capture(ctx context.Context, s *nest.Stream, settled bool, name func(later time.Duration) string) (saved []string, span span, err error) {
 	var (
 		path  = name(0)
-		saved []string // finished files
-		short bool     // path holds a short start, kept until something better replaces it
+		short bool // path holds a short start, kept until something better replaces it
 		file  *os.File
 		out   *mp4.Writer
 		werr  error // disk full, drive unplugged
@@ -81,6 +84,7 @@ func capture(ctx context.Context, s *nest.Stream, name func(later time.Duration)
 		aclock.rate = s.Audio.Rate
 	}
 	begin := last
+	underWay := func() bool { return settled || len(saved) > 0 }
 
 	closeFile := func() error {
 		err := out.Close()
@@ -106,7 +110,7 @@ func capture(ctx context.Context, s *nest.Stream, name func(later time.Duration)
 				if werr = closeFile(); werr != nil {
 					return
 				}
-				if short = len(saved) == 0 && length < shortStart; !short {
+				if short = !underWay() && length < shortStart; !short {
 					saved = append(saved, path)
 				}
 				begin = at
@@ -119,7 +123,7 @@ func capture(ctx context.Context, s *nest.Stream, name func(later time.Duration)
 					}
 					return
 				}
-				if !sizes.ready() && len(saved) == 0 { // once under way, waiting would leave a gap
+				if !sizes.ready() && !underWay() { // once under way, waiting would leave a gap
 					return
 				}
 				if first.IsZero() {
@@ -137,8 +141,11 @@ func capture(ctx context.Context, s *nest.Stream, name func(later time.Duration)
 				vclock, aclock = clock{rate: vclock.rate}, clock{rate: aclock.rate}
 				out = mp4.NewWriter(file, f.SPS, f.PPS, s.Audio)
 				start = at
+				if len(saved) == 0 {
+					span.start = at
+				}
 			}
-			last = at
+			last, span.end = at, at
 			werr = out.Video(vclock.at(f.Time, 0), f.Key, f.Data)
 		}
 	}
@@ -181,6 +188,9 @@ loop:
 			if frames.NeedsKeyframe() {
 				s.RequestKeyframe()
 			}
+			if len(s.Packets) > 0 {
+				continue // still catching up with older pictures, whose times are in the past
+			}
 			if out == nil && now.Sub(begin) > firstPicture {
 				ended = errors.New("no video arrived from the camera")
 				break loop
@@ -210,9 +220,9 @@ loop:
 	case short && werr == nil: // the new size never came: better than nothing
 		saved = append(saved, path)
 	case len(saved) == 0:
-		return nil, errors.Join(werr, ended)
+		return nil, span, errors.Join(werr, ended)
 	}
-	return saved, werr
+	return saved, span, werr
 }
 
 // clock turns RTP timestamps, which start anywhere and wrap around, into time since the clip began.
