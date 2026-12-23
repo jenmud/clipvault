@@ -54,7 +54,7 @@ You get one message when something breaks, a daily reminder while it stays broke
 
 ## One database file
 
-`CLIPVAULT_STORAGE=database` keeps clips, faces, passwords and the Google sign-in in `clipvault.db`.
+`CLIPVAULT_STORAGE=database` keeps clips, pictures of who was seen, passwords and the Google sign-in in `clipvault.db`.
 
 ```bash
 ./bin/clipvault import -move          # bring in the recordings folder
@@ -70,6 +70,7 @@ You get one message when something breaks, a daily reminder while it stays broke
 After each clip is saved, ClipVault searches it in the background. The page lists what was found, filters on it, and draws a box around each person (`b` toggles). Moving things without a known label get a pink **Movement** box.
 
 - It finds faces but does **not** recognise anyone.
+- *People*, *Faces*, *Vehicles* and *Animals* show a picture of each one found. Pick one or more to see only those videos. The same person can appear several times.
 - Parked vehicles are ignored; only moving ones count.
 - Small, distant or dark figures are missed, and mistakes happen. Not a reliable alarm.
 - Fast with AVX2 (Intel and AMD since about 2015). Without it, including on a Raspberry Pi, set `CLIPVAULT_VISION=off`.

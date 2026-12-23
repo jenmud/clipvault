@@ -68,7 +68,8 @@ function skipAhead(clip) {
   v?.play().catch((e) => { if (e.name === "NotAllowedError") { v.muted = true; v.play().catch(() => {}); } });
   const some = tracks.filter((t) => t.kind !== "vehicle"), list = some.length ? some : tracks;
   if (!v || v.dataset.clip !== clip || !list.length || v.currentTime > 2) return;
-  const first = Math.min(...list.map((t) => t.points[0][0])) - 1.5;
+  const picked = parseFloat(v.dataset.from); // from the picture it was picked by
+  const first = (picked >= 0 ? picked : Math.min(...list.map((t) => t.points[0][0]))) - 1.5;
   if (first > 2) v.currentTime = first;
 }
 
@@ -241,3 +242,12 @@ document.getElementById("live-close").addEventListener("click", () => live.close
 live.addEventListener("click", (e) => { if (e.target === live) live.close(); }); // beside the picture
 live.addEventListener("close", hangUp);
 window.addEventListener("pagehide", hangUp);
+
+// Picking a picture loads the page again: bring the picked one back into view.
+{
+  const on = document.querySelector(".sighting-on"), row = on?.parentElement;
+  if (row) {
+    const a = on.getBoundingClientRect(), b = row.getBoundingClientRect();
+    row.scrollBy(a.left + a.width / 2 - b.left - b.width / 2, a.top + a.height / 2 - b.top - b.height / 2);
+  }
+}

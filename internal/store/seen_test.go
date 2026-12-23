@@ -140,3 +140,69 @@ func TestSeen(t *testing.T) {
 		t.Errorf("faces saved for a deleted clip: %v", err)
 	}
 }
+
+func TestSightings(t *testing.T) {
+	ctx := context.Background()
+	file := filepath.Join(t.TempDir(), "db")
+	s, err := Open(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A database from before pictures were saved.
+	if _, err := s.db.Exec(`ALTER TABLE tracks DROP COLUMN picture`); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if s, err = Open(file); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	at := func(ms int64) time.Time { return time.UnixMilli(ms) }
+	var ids []int64
+	for i, name := range []string{"a", "b"} {
+		id, err := s.Upsert(ctx, Clip{Path: "/r/cam/" + name, Device: "cam", Filename: name, Size: 1, RecordedAt: at(int64(i+1) * 1e6), ModTime: at(1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := result(2, i == 1)
+		r.Tracks[0].Picture = []byte("whole")
+		if err := s.SaveSeen(ctx, vision.Clip{ID: id, ModTime: at(1)}, r); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	people, err := s.Sightings(ctx, People, 10)
+	if err != nil || len(people) != 2 || !people[0].At.After(people[1].At) || people[0].Device != "cam" { // those without a picture are left out
+		t.Fatalf("%+v %v", people, err)
+	}
+	if b, err := s.Picture(ctx, people[0].ID); err != nil || string(b) != "whole" {
+		t.Errorf("%q %v", b, err)
+	}
+	if f, _ := s.Sightings(ctx, Faces, 10); len(f) != 2 {
+		t.Errorf("faces: %+v", f)
+	}
+	for _, f := range []Filter{Everything, Kept, Animals} {
+		if l, err := s.Sightings(ctx, f, 10); err != nil || len(l) != 0 {
+			t.Errorf("%q: %+v %v", f, l, err)
+		}
+	}
+
+	one := People.Pick(people[1].ID)
+	if l, err := s.ClipsByDevice(ctx, one, "cam", Cursor{}, 10); err != nil || len(l) != 1 || l[0].ID != ids[0] || one.Matches(l[0]) {
+		t.Errorf("one picked: %+v %v", l, err)
+	}
+	if d, _ := s.Devices(ctx, one); len(d) != 1 || d[0].Count != 1 {
+		t.Errorf("one picked: %+v", d)
+	}
+	if l, _ := s.ClipsByDevice(ctx, People.Pick(people[0].ID, people[1].ID), "cam", Cursor{}, 10); len(l) != 2 {
+		t.Errorf("both picked: %+v", l)
+	}
+	if l, _ := s.Sightings(ctx, one, 10); len(l) != 2 {
+		t.Error("picking one must not hide the others")
+	}
+	for in, want := range map[string]Filter{"people:3,x,3,-1,4": "people:3,4", "people:": People, "people:1) OR (1": People, "kept:3": Kept, ":3": Everything, "nope:3": Everything} {
+		if got := ParseFilter(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}

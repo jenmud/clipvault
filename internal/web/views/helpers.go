@@ -2,6 +2,7 @@ package views
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -29,9 +30,10 @@ type LibraryVM struct {
 	Retention time.Duration
 	Version   int64
 	Status    recorder.Status
-	Seen      store.Filter // only clips with these in them
-	Vision    bool         // clips are being analysed
-	Camera    string       // camera picked when the page loads
+	Seen      store.Filter     // only clips with these in them
+	Sightings []store.Sighting // pictures to pick clips by
+	Vision    bool             // clips are being analysed
+	Camera    string           // camera picked when the page loads
 	Problems  []health.Problem
 	Live      []recorder.LiveCamera
 	Limit     int64  // most bytes the clips may take up, 0 = no limit
@@ -73,6 +75,32 @@ func storageHint(retention time.Duration, limit int64) string {
 
 func filterAction(f store.Filter) string {
 	return "location.href = '/?seen=" + string(f) + "&cam=' + $device"
+}
+
+// togglePick picks one more picture, or takes it out again.
+func togglePick(f store.Filter, id int64) string {
+	p := f.Picks()
+	if i := slices.Index(p, id); i >= 0 {
+		return filterAction(f.Pick(slices.Delete(p, i, i+1)...))
+	}
+	return filterAction(f.Pick(append(p, id)...))
+}
+
+func isPicked(f store.Filter, id int64) bool { return slices.Contains(f.Picks(), id) }
+
+func sightingURL(f store.Filter, g store.Sighting) string {
+	if f.Base() == store.Faces {
+		return "/faces/" + id(g.ID)
+	}
+	return "/sightings/" + id(g.ID)
+}
+
+func sightingName(f store.Filter, g store.Sighting) string {
+	what := g.Label
+	if f.Base() == store.Faces {
+		what = "face"
+	}
+	return strings.ToUpper(what[:1]) + what[1:] + ", " + store.Device{Key: g.Device}.Name() + ", " + dayLabel(g.At) + " " + timeOfDay(g.At)
 }
 
 // found lists what to print on a clip's card.

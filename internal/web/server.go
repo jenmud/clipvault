@@ -97,7 +97,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /media/{id}", s.media)
 	mux.HandleFunc("GET /thumbs/{id}", s.thumb)
 	mux.HandleFunc("GET /clips/{id}/tracks", s.tracks)
-	mux.HandleFunc("GET /faces/{id}", s.face)
+	mux.HandleFunc("GET /faces/{id}", s.picture(s.store.Face))
+	mux.HandleFunc("GET /sightings/{id}", s.picture(s.store.Picture))
 	mux.HandleFunc("POST /clips/{id}/keep", s.admin(s.keep))
 	mux.HandleFunc("POST /clips/{id}/delete", s.admin(s.remove))
 	mux.HandleFunc("POST /live/{camera}/start", s.liveCall(s.liveStart))
@@ -165,6 +166,9 @@ func (s *Server) devices(ctx context.Context, f store.Filter) ([]store.Device, e
 	return devs, nil
 }
 
+// maxSightings is how many pictures a filter shows.
+const maxSightings = 120
+
 func (s *Server) library(ctx context.Context, f store.Filter) (views.LibraryVM, error) {
 	vm := views.LibraryVM{Seen: f, Vision: s.cfg.Vision, Limit: s.cfg.MaxBytes, User: s.user(ctx).Name, Admin: s.user(ctx).Admin}
 	var err error
@@ -175,6 +179,9 @@ func (s *Server) library(ctx context.Context, f store.Filter) (views.LibraryVM, 
 		return vm, err
 	}
 	vm.Retention = s.cfg.Retention
+	if vm.Sightings, err = s.store.Sightings(ctx, f, maxSightings); err != nil {
+		return vm, err
+	}
 	for _, d := range vm.Devices {
 		if d.Count == 0 {
 			vm.Sections = append(vm.Sections, views.Section{Device: d})
@@ -262,7 +269,18 @@ func (s *Server) pushRefresh(ctx context.Context, sse *datastar.ServerSentEventG
 	if err := sse.PatchElementTempl(views.Library(vm)); err != nil {
 		return err
 	}
+	if err := sse.PatchElementTempl(views.Sightings(f, vm.Sightings, len(vm.Sections) > 0)); err != nil {
+		return err
+	}
 	return s.pushChrome(ctx, sse, vm.Totals, vm.Devices)
+}
+
+func (s *Server) pushSightings(ctx context.Context, sse *datastar.ServerSentEventGenerator, f store.Filter) error {
+	list, err := s.store.Sightings(ctx, f, maxSightings)
+	if err != nil {
+		return err
+	}
+	return sse.PatchElementTempl(views.Sightings(f, list, true))
 }
 
 func (s *Server) pushChrome(ctx context.Context, sse *datastar.ServerSentEventGenerator, t store.Totals, devs []store.Device) error {
@@ -350,6 +368,9 @@ func (s *Server) pushRemoved(ctx context.Context, sse *datastar.ServerSentEventG
 	if len(devs) == 0 {
 		return s.pushRefresh(ctx, sse, f) // says that there is nothing left
 	}
+	if err := s.pushSightings(ctx, sse, f); err != nil {
+		return err
+	}
 	for _, d := range devs {
 		if d.Count == 0 {
 			if err := sse.PatchElementTempl(views.DeviceSection(views.Section{Device: d})); err != nil {
@@ -370,6 +391,15 @@ func (s *Server) pushRemoved(ctx context.Context, sse *datastar.ServerSentEventG
 
 // pushUpdated shows what was found in clips that have just been analysed.
 func (s *Server) pushUpdated(ctx context.Context, sse *datastar.ServerSentEventGenerator, f store.Filter, ids []int64) error {
+	if f != store.Everything && f != store.Kept {
+		if devs, err := s.devices(ctx, f); err != nil {
+			return err
+		} else if len(devs) > 0 {
+			if err := s.pushSightings(ctx, sse, f); err != nil {
+				return err
+			}
+		}
+	}
 	for _, id := range ids {
 		c, err := s.store.Get(ctx, id)
 		if err != nil {
@@ -537,7 +567,23 @@ func (s *Server) play(w http.ResponseWriter, r *http.Request) {
 	sse := datastar.NewSSE(w, r)
 	_ = sse.PatchElementTempl(views.PlayerBody(c, newer, older, tracks, s.cfg.Vision, s.user(r.Context()).Admin))
 	_ = sse.MarshalAndPatchSignals(map[string]any{"open": true, "sure": false})
-	_ = sse.ExecuteScript(openBoxes)
+	_ = sse.ExecuteScript(startAt(seenBy(r), tracks) + openBoxes)
+}
+
+// startAt makes the player open a clip at the picture it was picked by, if any.
+func startAt(f store.Filter, tracks []store.Track) string {
+	from := ""
+	for _, t := range tracks {
+		if slices.Contains(f.Picks(), t.ID) {
+			at := t.Start
+			if f.Base() == store.Faces {
+				at = t.FaceAt
+			}
+			from = strconv.FormatFloat(at.Seconds(), 'f', 2, 64)
+			break
+		}
+	}
+	return `document.getElementById("player-video").dataset.from="` + from + `";`
 }
 
 // ---------- files ----------
@@ -610,16 +656,19 @@ func (s *Server) tracks(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-func (s *Server) face(w http.ResponseWriter, r *http.Request) {
-	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	b, err := s.store.Face(r.Context(), id)
-	if err != nil {
-		s.fail(w, err)
-		return
+// picture serves what was cut out of a clip: faces, or whole people and things.
+func (s *Server) picture(get func(context.Context, int64) ([]byte, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		b, err := get(r.Context(), id)
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Header().Set("Cache-Control", "no-store") // gone from here means gone
+		_, _ = w.Write(b)
 	}
-	w.Header().Set("Content-Type", "image/jpeg")
-	w.Header().Set("Cache-Control", "no-store") // gone from here means gone
-	_, _ = w.Write(b)
 }
 
 func (s *Server) clip(r *http.Request) (store.Clip, error) {

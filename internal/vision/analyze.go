@@ -152,9 +152,19 @@ func (a *analyzer) frame(t float64, img detect.Image) error {
 		}
 	}
 	a.tracks.update(t, a.dets)
+	for _, d := range a.dets {
+		// Large and certain is clear. A little better is not worth the work of another picture.
+		if k, q := d.track, d.score*math.Sqrt(d.w*d.h); k != nil && q > k.pic*1.1 {
+			jpg, err := portrait(img, d.box, 1.15)
+			if err != nil {
+				return err
+			}
+			k.pic, k.Picture = q, jpg
+		}
+	}
 	for _, f := range seen {
 		if k := f.of.track; k != nil && f.quality > k.face {
-			jpg, err := portrait(img, f.box)
+			jpg, err := portrait(img, f.box, 1.6)
 			if err != nil {
 				return err
 			}
@@ -240,9 +250,9 @@ func (a *analyzer) findFaces(img detect.Image, people []*detection) ([]face, err
 }
 
 // portrait cuts the face out with some room around it.
-func portrait(img detect.Image, b box) ([]byte, error) {
+func portrait(img detect.Image, b box, room float64) ([]byte, error) {
 	W, H := float64(img.W), float64(img.H)
-	side := int(math.Min(math.Max(b.w*W, b.h*H)*1.6, math.Min(W, H)))
+	side := int(math.Min(math.Max(b.w*W, b.h*H)*room, math.Min(W, H)))
 	x := min(max(int(b.cx()*W)-side/2, 0), img.W-side)
 	y := min(max(int(b.cy()*H)-side/2, 0), img.H-side)
 	n := min(max(side, 96), 256)

@@ -68,13 +68,14 @@ templ Page(vm LibraryVM) {
 				<div class="mx-auto max-w-[1600px] px-4 sm:px-8">
 					<div class="no-scrollbar -mx-1 flex gap-1 overflow-x-auto px-1 pt-2 sm:pt-3" aria-label="Show clips with">
 						for _, f := range filters(vm.Vision) {
-							<button type="button" class={ "seen-tab", templ.KV("seen-on", f == vm.Seen) } data-on:click={ filterAction(f) }>{ filterName(f) }</button>
+							<button type="button" class={ "seen-tab", templ.KV("seen-on", f == vm.Seen.Base()) } data-on:click={ filterAction(f) }>{ filterName(f) }</button>
 						}
 					</div>
 					@DeviceNav(vm.Devices)
 				</div>
 			</nav>
 			<main class="mx-auto max-w-[1600px] px-4 pb-24 pt-5 sm:px-8 sm:pt-8">
+				@Sightings(vm.Seen, vm.Sightings, len(vm.Sections) > 0)
 				@Library(vm)
 			</main>
 			@Player()
@@ -226,6 +227,43 @@ templ DeviceNav(devs []store.Device) {
 	</div>
 }
 
+// Sightings shows a picture of everyone or everything a filter found. Picking some narrows the clips.
+templ Sightings(f store.Filter, list []store.Sighting, clips bool) {
+	<div id="sightings">
+		if len(list) > 0 {
+			<div class="mb-8 sm:mb-10">
+				<div class="mb-3 flex min-h-11 flex-wrap items-center justify-between gap-x-4 gap-y-1">
+					if n := len(f.Picks()); n > 0 {
+						<p class="text-sm text-zinc-300">Showing the videos of { plural(n, "picture") }</p>
+						<button type="button" class="chip" data-on:click={ filterAction(f.Base()) }>Show all { string(f.Base()) }</button>
+					} else {
+						<p class="text-sm text-zinc-500">Pick a picture to see only its video. You can pick several.</p>
+					}
+				</div>
+				<div class="sightings" role="group" aria-label={ filterName(f.Base()) + " to pick videos by" }>
+					for _, g := range list {
+						<button
+							type="button"
+							class={ "sighting", templ.KV("sighting-on", isPicked(f, g.ID)) }
+							aria-pressed={ strconv.FormatBool(isPicked(f, g.ID)) }
+							aria-label={ sightingName(f, g) }
+							title={ sightingName(f, g) }
+							data-show={ showFor(store.Device{Key: g.Device}.Slug()) }
+							data-on:click={ togglePick(f, g.ID) }
+						>
+							<img src={ sightingURL(f, g) } alt="" loading="lazy" decoding="async"/>
+							<span>{ dayLabel(g.At) }</span>
+							<span class="font-mono tabular-nums">{ g.At.Format("15:04") }</span>
+						</button>
+					}
+				</div>
+			</div>
+		} else if clips && f.Base() != store.Everything && f.Base() != store.Kept {
+			<p class="mb-8 text-sm text-zinc-500">Pictures of the { string(f.Base()) } appear here once these clips have been searched again. That happens in the background.</p>
+		}
+	</div>
+}
+
 templ Library(vm LibraryVM) {
 	<div id="library" class="space-y-14">
 		if len(vm.Sections) == 0 {
@@ -239,6 +277,9 @@ templ Library(vm LibraryVM) {
 				} else if vm.Seen == store.Kept {
 					<h2 class="mt-5 font-display text-lg font-semibold text-white">No kept clips</h2>
 					<p class="mt-2 text-sm text-zinc-500">Open a clip and press the bookmark to keep it. Kept clips are never deleted automatically.</p>
+				} else if len(vm.Seen.Picks()) > 0 {
+					<h2 class="mt-5 font-display text-lg font-semibold text-white">That video is no longer here</h2>
+					<p class="mt-2 text-sm text-zinc-500">It was deleted, or searched again since. Show all { string(vm.Seen.Base()) } and pick another picture.</p>
 				} else {
 					<h2 class="mt-5 font-display text-lg font-semibold text-white">No clips with { string(vm.Seen) }</h2>
 					<p class="mt-2 text-sm text-zinc-500">Clips are searched in the background after they are saved. Matches appear here.</p>

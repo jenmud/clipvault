@@ -119,6 +119,26 @@ func TestNothingWithoutPassword(t *testing.T) {
 	if code, body, _ := do("GET", "/", ck, nil); code != 200 || !strings.Contains(body, "clip-1") || !strings.Contains(body, "Drive &lt;gone&gt;") {
 		t.Error("signed in", code)
 	}
+	r := vision.Result{People: 1, Tracks: []vision.Track{{Kind: vision.Person, Label: "person", Picture: []byte("someone"), Points: []vision.Point{{3, .1, .1, .2, .2}}}}}
+	x, _ := st.Get(ctx, 1)
+	if err := st.SaveSeen(ctx, vision.Clip{ID: 1, ModTime: x.ModTime}, r); err != nil {
+		t.Fatal(err)
+	}
+	if code, body, _ := do("GET", "/sightings/1", "", nil); code != 401 || strings.Contains(body, "someone") {
+		t.Error("pictures of people need a sign-in:", code)
+	}
+	if code, body, h := do("GET", "/sightings/1", ck, nil); code != 200 || body != "someone" || h.Get("Cache-Control") != "no-store" {
+		t.Error("picture", code, body)
+	}
+	if _, body, _ := do("GET", "/?seen=people", ck, nil); !strings.Contains(body, `src="/sightings/1"`) || !strings.Contains(body, "/?seen=people:1&amp;cam=") {
+		t.Error("the page doesn't offer the picture")
+	}
+	if _, body, _ := do("GET", "/?seen=people:1", ck, nil); !strings.Contains(body, "clip-1") || !strings.Contains(body, "Showing the videos of 1 picture") || !strings.Contains(body, "seen: &#39;people:1&#39;") {
+		t.Error("the picked video isn't shown")
+	}
+	if _, body, _ := do("GET", "/?seen=people:99", ck, nil); strings.Contains(body, "clip-1") || !strings.Contains(body, "no longer here") {
+		t.Error("a picture that is gone")
+	}
 	if _, body, _ := do("GET", "/media/1", ck, nil); body != "secret video" {
 		t.Error("media", body)
 	}

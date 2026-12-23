@@ -11,7 +11,7 @@ import (
 )
 
 // Version goes up when clips analysed before are worth another look.
-const Version = "2"
+const Version = "3"
 
 type Kind string
 
@@ -36,6 +36,8 @@ type Track struct {
 	Points []Point `json:"points"`
 	Face   []byte  `json:"face,omitempty"` // JPEG of the clearest view of the face
 	FaceAt float64 `json:"face_at,omitempty"`
+
+	Picture []byte `json:"picture,omitempty"` // JPEG of the clearest view of the whole person or thing
 }
 
 // Point is where a track was at a time: seconds, then x, y, width, height as parts of the picture.
@@ -96,6 +98,7 @@ type tracked struct {
 	seen   float64 // time of the last sighting
 	labels map[string]float64
 	face   float64 // quality of the best face so far
+	pic    float64 // ... and of the best picture
 }
 
 const (

@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"clipvault/internal/vision"
@@ -43,25 +46,123 @@ const (
 
 var Filters = []Filter{Everything, People, Faces, Vehicles, Animals, Kept}
 
-// ParseFilter returns Everything for anything it doesn't know.
+// ParseFilter returns Everything for anything it doesn't know. After a colon may come the numbers
+// of tracks picked by their picture, as in "people:12,15": then only their clips are shown.
 func ParseFilter(s string) Filter {
+	s, picks, _ := strings.Cut(s, ":")
 	for _, f := range Filters {
 		if string(f) == s {
-			return f
+			return f.Pick(numbers(picks)...)
 		}
 	}
 	return Everything
 }
 
-// where is safe to put in a query: it only ever yields one of a few fixed column names.
-func (f Filter) where() string {
-	if f = ParseFilter(string(f)); f == Everything {
-		return "1"
+func numbers(list string) (out []int64) {
+	for _, s := range strings.Split(list, ",") {
+		if n, err := strconv.ParseInt(s, 10, 64); err == nil && n > 0 && len(out) < 100 && !slices.Contains(out, n) {
+			out = append(out, n)
+		}
 	}
-	return string(f) + " > 0"
+	return out
 }
 
+// Base is the filter without the picked tracks.
+func (f Filter) Base() Filter {
+	s, _, _ := strings.Cut(string(f), ":")
+	return Filter(s)
+}
+
+// Picks are the numbers of the picked tracks.
+func (f Filter) Picks() []int64 {
+	_, s, _ := strings.Cut(string(f), ":")
+	return numbers(s)
+}
+
+// Pick returns the filter with these tracks picked instead.
+func (f Filter) Pick(ids ...int64) Filter {
+	f = f.Base()
+	if len(ids) == 0 || f.sighting() == "" {
+		return f
+	}
+	return Filter(fmt.Sprintf("%s:%s", f, commas(ids)))
+}
+
+func commas(ids []int64) string {
+	s := make([]string, len(ids))
+	for i, n := range ids {
+		s[i] = strconv.FormatInt(n, 10)
+	}
+	return strings.Join(s, ",")
+}
+
+// where is safe to put in a query: it only ever yields one of a few fixed column names and numbers.
+func (f Filter) where() string {
+	f = ParseFilter(string(f))
+	if f == Everything {
+		return "1"
+	}
+	w := string(f.Base()) + " > 0"
+	if p := f.Picks(); len(p) > 0 {
+		w += " AND id IN (SELECT clip_id FROM tracks WHERE tracks.id IN (" + commas(p) + "))"
+	}
+	return w
+}
+
+// sighting is the condition for the tracks to show pictures of, or "" for a filter without any.
+func (f Filter) sighting() string {
+	switch f.Base() {
+	case People:
+		return "kind = 'person' AND picture IS NOT NULL"
+	case Faces:
+		return "face IS NOT NULL"
+	case Vehicles:
+		return "kind = 'vehicle' AND picture IS NOT NULL"
+	case Animals:
+		return "kind = 'animal' AND picture IS NOT NULL"
+	}
+	return ""
+}
+
+// Sighting is one person or thing in one clip, to pick clips by.
+type Sighting struct {
+	ID     int64 // of the track
+	Device string
+	Label  string
+	At     time.Time
+}
+
+// Sightings lists what a filter found, newest first. Picking some does not hide the others.
+func (s *Store) Sightings(ctx context.Context, f Filter, limit int) ([]Sighting, error) {
+	cond := f.sighting()
+	if cond == "" {
+		return nil, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT tracks.id, clips.device, tracks.label, clips.recorded_at + tracks.start_ms
+		FROM tracks JOIN clips ON clips.id = tracks.clip_id WHERE `+cond+`
+		ORDER BY clips.recorded_at DESC, tracks.start_ms, tracks.id LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Sighting
+	for rows.Next() {
+		var g Sighting
+		var at int64
+		if err := rows.Scan(&g.ID, &g.Device, &g.Label, &at); err != nil {
+			return nil, err
+		}
+		g.At = time.UnixMilli(at)
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+// Matches is for clips that come in while a page is open. Picked tracks are never in a new one.
 func (f Filter) Matches(c Clip) bool {
+	if len(f.Picks()) > 0 {
+		return false
+	}
 	switch f {
 	case People:
 		return c.Seen.People > 0
@@ -99,7 +200,8 @@ CREATE TABLE IF NOT EXISTS tracks (
 	end_ms   INTEGER NOT NULL,
 	points   TEXT    NOT NULL,
 	face     BLOB,
-	face_ms  INTEGER NOT NULL DEFAULT 0
+	face_ms  INTEGER NOT NULL DEFAULT 0,
+	picture  BLOB
 );
 CREATE INDEX IF NOT EXISTS tracks_clip ON tracks(clip_id);
 -- Faces must never outlive the clip they came from, however it is removed.
@@ -126,6 +228,15 @@ func (s *Store) migrateSeen() error {
 	}
 	if _, err := s.db.Exec(seenSchema + adminSchema + blobSchema + lastIDSchema); err != nil {
 		return err
+	}
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('tracks') WHERE name = 'picture'`).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		if _, err := s.db.Exec(`ALTER TABLE tracks ADD COLUMN picture BLOB`); err != nil {
+			return err
+		}
 	}
 	return s.migrateUsers()
 }
@@ -185,12 +296,15 @@ func (s *Store) SaveSeen(ctx context.Context, c vision.Clip, r vision.Result) er
 		if err != nil {
 			return err
 		}
-		var face any // NULL when there is none
+		var face, picture any // NULL when there is none
 		if len(t.Face) > 0 {
 			face = t.Face
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO tracks (clip_id, kind, label, score, start_ms, end_ms, points, face, face_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			c.ID, string(t.Kind), t.Label, t.Score, t.Start().Milliseconds(), t.End().Milliseconds(), string(pts), face, int64(t.FaceAt*1000)); err != nil {
+		if len(t.Picture) > 0 {
+			picture = t.Picture
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO tracks (clip_id, kind, label, score, start_ms, end_ms, points, face, face_ms, picture) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			c.ID, string(t.Kind), t.Label, t.Score, t.Start().Milliseconds(), t.End().Milliseconds(), string(pts), face, int64(t.FaceAt*1000), picture); err != nil {
 			return err
 		}
 	}
@@ -222,13 +336,22 @@ func ms(n int64) time.Duration { return time.Duration(n) * time.Millisecond }
 
 // Face returns the JPEG of a track's face.
 func (s *Store) Face(ctx context.Context, track int64) ([]byte, error) {
+	return s.jpeg(ctx, "face", track)
+}
+
+// Picture returns the JPEG of the whole person or thing.
+func (s *Store) Picture(ctx context.Context, track int64) ([]byte, error) {
+	return s.jpeg(ctx, "picture", track)
+}
+
+func (s *Store) jpeg(ctx context.Context, col string, track int64) ([]byte, error) {
 	var b []byte
-	err := s.db.QueryRowContext(ctx, `SELECT face FROM tracks WHERE id = ? AND face IS NOT NULL`, track).Scan(&b)
+	err := s.db.QueryRowContext(ctx, `SELECT `+col+` FROM tracks WHERE id = ? AND `+col+` IS NOT NULL`, track).Scan(&b)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("face: %w", err)
+		return nil, fmt.Errorf("%s: %w", col, err)
 	}
 	return b, nil
 }
