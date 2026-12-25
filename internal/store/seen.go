@@ -245,7 +245,7 @@ func (s *Store) migrateSeen() error {
 			}
 		}
 	}
-	if _, err := s.db.Exec(seenSchema + adminSchema + blobSchema + lastIDSchema); err != nil {
+	if _, err := s.db.Exec(seenSchema + adminSchema + blobSchema + lastIDSchema + watchedSchema); err != nil {
 		return err
 	}
 	var n int

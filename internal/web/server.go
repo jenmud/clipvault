@@ -78,7 +78,7 @@ func (s *Server) TrackVersion(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case ev := <-ch:
-			if ev.Kind != events.Status {
+			if ev.Kind != events.Status && ev.Kind != events.Watched {
 				s.version.Add(1)
 			}
 		}
@@ -99,6 +99,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /clips/{id}/tracks", s.tracks)
 	mux.HandleFunc("GET /faces/{id}", s.picture(s.store.Face))
 	mux.HandleFunc("GET /sightings/{id}", s.picture(s.store.Picture))
+	mux.HandleFunc("POST /clips/{id}/watched", s.watched)
+	mux.HandleFunc("POST /clips/watched", s.allWatched)
 	mux.HandleFunc("POST /clips/{id}/keep", s.admin(s.keep))
 	mux.HandleFunc("POST /clips/{id}/delete", s.admin(s.remove))
 	mux.HandleFunc("POST /clips/delete", s.admin(s.removePicked))
@@ -160,8 +162,20 @@ func seenBy(r *http.Request) store.Filter {
 // recorded nothing should look quiet, not missing.
 func (s *Server) devices(ctx context.Context, f store.Filter) ([]store.Device, error) {
 	devs, err := s.store.Devices(ctx, f)
-	if err != nil || f != store.Everything {
-		return devs, err
+	if err != nil {
+		return nil, err
+	}
+	news, err := s.store.News(ctx, s.user(ctx).Name, f)
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range news {
+		if i := slices.IndexFunc(devs, func(d store.Device) bool { return d.Key == n.Device }); i >= 0 {
+			devs[i].New = n.Count
+		}
+	}
+	if f != store.Everything {
+		return devs, nil
 	}
 	for _, c := range s.liveCameras() {
 		if !slices.ContainsFunc(devs, func(d store.Device) bool { return d.Key == c.Key }) {
@@ -169,6 +183,19 @@ func (s *Server) devices(ctx context.Context, f store.Filter) ([]store.Device, e
 		}
 	}
 	return devs, nil
+}
+
+// cards adds what the clips' cards say: whether this user has watched them and what was spotted.
+func (s *Server) cards(ctx context.Context, clips []store.Clip) ([]views.Card, error) {
+	about, err := s.store.About(ctx, s.user(ctx).Name, clips)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]views.Card, len(clips))
+	for i, c := range clips {
+		out[i] = views.Card{Clip: c, About: about[c.ID], Vision: s.cfg.Vision}
+	}
+	return out, nil
 }
 
 // maxSightings is how many pictures a filter shows.
@@ -181,6 +208,9 @@ func (s *Server) library(ctx context.Context, f store.Filter) (views.LibraryVM, 
 		return vm, err
 	}
 	if vm.Totals, err = s.store.Totals(ctx); err != nil {
+		return vm, err
+	}
+	if vm.News, err = s.store.News(ctx, vm.User, store.Everything); err != nil {
 		return vm, err
 	}
 	if vm.Devices, err = s.devices(ctx, f); err != nil {
@@ -198,7 +228,11 @@ func (s *Server) library(ctx context.Context, f store.Filter) (views.LibraryVM, 
 		if err != nil {
 			return vm, err
 		}
-		vm.Sections = append(vm.Sections, views.Section{Device: d, Clips: clips, HasMore: d.Count > len(clips)})
+		cards, err := s.cards(ctx, clips)
+		if err != nil {
+			return vm, err
+		}
+		vm.Sections = append(vm.Sections, views.Section{Device: d, Clips: cards, HasMore: d.Count > len(clips)})
 	}
 	return vm, nil
 }
@@ -246,6 +280,8 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 				err = s.pushRemoved(r.Context(), sse, f, ev.IDs)
 			case events.Kept:
 				err = s.pushKept(r.Context(), sse, f, ev.IDs)
+			case events.Watched:
+				err = s.pushWatched(r.Context(), sse, f, ev)
 			case events.Status:
 				err = s.pushStatus(sse)
 			default:
@@ -298,6 +334,13 @@ func (s *Server) pushChrome(ctx context.Context, sse *datastar.ServerSentEventGe
 	if err := sse.PatchElementTempl(views.Stats(t, p)); err != nil {
 		return err
 	}
+	news, err := s.store.News(ctx, s.user(ctx).Name, store.Everything)
+	if err != nil {
+		return err
+	}
+	if err := sse.PatchElementTempl(views.WhatsNew(f, news, s.cfg.Vision)); err != nil {
+		return err
+	}
 	if err := sse.PatchElementTempl(views.StillNote(f, t.Still)); err != nil {
 		return err
 	}
@@ -345,7 +388,11 @@ func (s *Server) pushAdded(ctx context.Context, sse *datastar.ServerSentEventGen
 		if counts[c.Device] <= 1 {
 			return s.pushRefresh(ctx, sse, f) // brand-new camera: rebuild sections
 		}
-		if err := sse.PatchElementTempl(views.ClipCard(c, true),
+		card, err := s.cards(ctx, []store.Clip{c})
+		if err != nil {
+			return err
+		}
+		if err := sse.PatchElementTempl(views.ClipCard(card[0], true),
 			datastar.WithSelectorID("grid-"+c.DeviceSlug()), datastar.WithModePrepend()); err != nil {
 			return err
 		}
@@ -431,7 +478,7 @@ func (s *Server) pushUpdated(ctx context.Context, sse *datastar.ServerSentEventG
 			continue
 		}
 		if f == store.Everything {
-			if err := replaceCard(ctx, sse, c); err != nil {
+			if err := s.replaceCard(ctx, sse, c); err != nil {
 				return err
 			}
 			continue
@@ -443,7 +490,7 @@ func (s *Server) pushUpdated(ctx context.Context, sse *datastar.ServerSentEventG
 			}
 		}
 	}
-	return nil
+	return s.pushCounts(ctx, sse, f) // what is new may have a name now
 }
 
 // drawBoxes makes the player fetch the boxes of the clip it has open.
@@ -467,9 +514,13 @@ func (s *Server) pushFound(ctx context.Context, sse *datastar.ServerSentEventGen
 }
 
 // replaceCard redraws a clip's card. Clips further back than the page has loaded have none.
-func replaceCard(ctx context.Context, sse *datastar.ServerSentEventGenerator, c store.Clip) error {
+func (s *Server) replaceCard(ctx context.Context, sse *datastar.ServerSentEventGenerator, c store.Clip) error {
+	card, err := s.cards(ctx, []store.Clip{c})
+	if err != nil {
+		return err
+	}
 	var b strings.Builder
-	if err := views.ClipCard(c, false).Render(ctx, &b); err != nil {
+	if err := views.ClipCard(card[0], false).Render(ctx, &b); err != nil {
 		return err
 	}
 	js, _ := json.Marshal(b.String())
@@ -488,11 +539,73 @@ func (s *Server) pushKept(ctx context.Context, sse *datastar.ServerSentEventGene
 			}
 			continue
 		}
-		if err := replaceCard(ctx, sse, c); err != nil {
+		if err := s.replaceCard(ctx, sse, c); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// pushWatched takes the marks for new clips away, on every page this user has open.
+func (s *Server) pushWatched(ctx context.Context, sse *datastar.ServerSentEventGenerator, f store.Filter, ev events.Event) error {
+	if ev.User != s.user(ctx).Name { // nothing to see here, but the page is still up to date
+		return sse.MarshalAndPatchSignals(map[string]any{"ver": s.version.Load()})
+	}
+	if len(ev.IDs) == 0 {
+		return s.pushRefresh(ctx, sse, f)
+	}
+	for _, id := range ev.IDs {
+		if c, err := s.store.Get(ctx, id); err == nil {
+			if err := s.replaceCard(ctx, sse, c); err != nil {
+				return err
+			}
+		}
+	}
+	return s.pushCounts(ctx, sse, f)
+}
+
+// pushCounts redraws everything around the clips.
+func (s *Server) pushCounts(ctx context.Context, sse *datastar.ServerSentEventGenerator, f store.Filter) error {
+	devs, err := s.devices(ctx, f)
+	if err != nil {
+		return err
+	}
+	t, err := s.store.Totals(ctx)
+	if err != nil {
+		return err
+	}
+	return s.pushChrome(ctx, sse, f, t, devs)
+}
+
+// watched is called by the player once a new clip plays.
+func (s *Server) watched(w http.ResponseWriter, r *http.Request) {
+	c, err := s.clip(r)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	user := s.user(r.Context()).Name
+	first, err := s.store.SetWatched(r.Context(), user, c.ID)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if first {
+		s.version.Add(1) // here and not in TrackVersion, so that the pages told about it know the new one
+		s.broker.Publish(events.Event{Kind: events.Watched, IDs: []int64{c.ID}, User: user})
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) allWatched(w http.ResponseWriter, r *http.Request) {
+	user := s.user(r.Context()).Name
+	if err := s.store.SetAllWatched(r.Context(), user); err != nil {
+		s.fail(w, err)
+		return
+	}
+	s.version.Add(1)
+	s.broker.Publish(events.Event{Kind: events.Watched, User: user})
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // keep marks a clip so that nothing deletes it, or takes the mark away again.
@@ -553,7 +666,12 @@ func (s *Server) more(w http.ResponseWriter, r *http.Request) {
 		clips = clips[:s.cfg.PageSize]
 	}
 	sse := datastar.NewSSE(w, r)
-	for _, c := range clips {
+	cards, err := s.cards(r.Context(), clips)
+	if err != nil {
+		s.log.Warn("older clips", "err", err)
+		return
+	}
+	for _, c := range cards {
 		if err := sse.PatchElementTempl(views.ClipCard(c, false),
 			datastar.WithSelectorID("grid-"+d.Slug()), datastar.WithModeAppend()); err != nil {
 			return
@@ -583,8 +701,13 @@ func (s *Server) play(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	about, err := s.store.About(r.Context(), s.user(r.Context()).Name, []store.Clip{c})
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
 	sse := datastar.NewSSE(w, r)
-	_ = sse.PatchElementTempl(views.PlayerBody(c, newer, older, tracks, s.cfg.Vision, s.user(r.Context()).Admin))
+	_ = sse.PatchElementTempl(views.PlayerBody(c, newer, older, tracks, s.cfg.Vision, s.user(r.Context()).Admin, about[c.ID].New))
 	_ = sse.MarshalAndPatchSignals(map[string]any{"open": true, "sure": false, "allTracks": false})
 	_ = sse.ExecuteScript(startAt(seenBy(r), tracks) + openBoxes)
 }

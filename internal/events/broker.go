@@ -10,6 +10,7 @@ const (
 	Updated             // IDs holds clips that have been analysed
 	Kept                // IDs holds clips that were marked, or unmarked, to be kept
 	Removed             // IDs holds deleted clip ids
+	Watched             // User has watched the clips in IDs, or all of them if there are none
 	Status              // the Nest connection or a recording changed; the library did not
 	Refresh             // something big changed (purge, rescan): re-render everything
 )
@@ -17,6 +18,7 @@ const (
 type Event struct {
 	Kind Kind
 	IDs  []int64
+	User string // only for Watched
 }
 
 type Broker struct {

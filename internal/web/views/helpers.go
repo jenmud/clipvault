@@ -13,6 +13,7 @@ import (
 	"clipvault/internal/recorder"
 	"clipvault/internal/schedule"
 	"clipvault/internal/store"
+	"clipvault/internal/vision"
 )
 
 // AssetVersion changes with the scripts and styles, so that browsers don't use old ones after an update.
@@ -34,14 +35,22 @@ func theme(ctx context.Context) string {
 
 func asset(path string) string { return "/assets/" + path + "?v=" + AssetVersion }
 
+// Card is a clip as it appears on the page.
+type Card struct {
+	store.Clip
+	store.About
+	Vision bool // clips are being searched
+}
+
 type Section struct {
 	Device  store.Device
-	Clips   []store.Clip
+	Clips   []Card
 	HasMore bool
 }
 
 type LibraryVM struct {
 	Totals    store.Totals
+	News      []store.News // what the user has not watched yet
 	Devices   []store.Device
 	Sections  []Section
 	Version   int64
@@ -199,35 +208,95 @@ func sightingName(f store.Filter, g store.Sighting) string {
 	return strings.ToUpper(what[:1]) + what[1:] + ", " + store.Device{Key: g.Device}.Name() + ", " + dayLabel(g.At) + " " + timeOfDay(g.At)
 }
 
-// found lists what to print on a clip's card.
-func found(c store.Clip) (out []string) {
+// Tag is a word on a clip's card. Kind gives it the colour that the player uses for it as well.
+type Tag struct{ Kind, Text string }
+
+// found says what was spotted in a clip. Until it has been searched, that is only what the camera
+// reported.
+func found(c Card) (out []Tag) {
 	t := c.Trigger()
 	if !c.Seen.Done() {
 		if t != "" {
-			out = append(out, t)
+			out = append(out, Tag{Text: capital(t)})
+		}
+		if c.Vision && c.Seen.Waiting() {
+			out = append(out, Tag{Text: "Searching…"})
 		}
 		return out
 	}
 	if t == "doorbell" || t == "manual" {
-		out = append(out, t)
+		out = append(out, Tag{Text: capital(t)})
 	}
-	switch s := c.Seen; {
-	case s.People == 1:
-		out = append(out, "person")
-	case s.People > 1:
-		out = append(out, strconv.Itoa(s.People)+" people")
+	for _, s := range c.Spots {
+		text := capital(s.Label)
+		if s.Kind == vision.Person && c.Seen.People > 1 {
+			text = strconv.Itoa(c.Seen.People) + " people"
+		}
+		if s.Kind == vision.Motion && len(c.Spots) > 1 {
+			continue // the others say more
+		}
+		out = append(out, Tag{string(s.Kind), text})
 	}
-	if c.Seen.Vehicles > 0 {
-		out = append(out, "vehicle")
-	}
-	if c.Seen.Animals > 0 {
-		out = append(out, "animal")
-	}
-	if len(out) == 0 && t != "" {
-		out = append(out, t)
+	if len(c.Spots) == 0 {
+		if t == "sound" {
+			out = append(out, Tag{Text: capital(t)})
+		} else if t != "manual" && t != "doorbell" {
+			out = append(out, Tag{Text: "No movement"})
+		}
 	}
 	return out
 }
+
+func capital(s string) string {
+	if s == "" {
+		return ""
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}
+
+// cardName is what a screen reader says for a card.
+func cardName(c Card) string {
+	s := "Play "
+	if c.New {
+		s += "new "
+	}
+	s += c.DeviceName() + " clip, " + dayLabel(c.RecordedAt) + " at " + timeOfDay(c.RecordedAt)
+	for _, t := range found(c) {
+		s += ", " + t.Text
+	}
+	return s
+}
+
+// newsCount is how many clips someone has yet to watch.
+func newsCount(news []store.News) (n int) {
+	for _, d := range news {
+		n += d.Count
+	}
+	return n
+}
+
+func newsSpots(n store.News, searching bool) string {
+	var out []string
+	for _, s := range n.Spots {
+		if s.Kind != vision.Motion || len(n.Spots) == 1 {
+			out = append(out, capital(s.Label))
+		}
+	}
+	if searching && n.Waiting > 0 {
+		out = append(out, strconv.Itoa(n.Waiting)+" still being searched")
+	}
+	return strings.Join(out, ", ")
+}
+
+// newsAction shows a camera's clips. A page that shows only some clips might leave the new ones out.
+func newsAction(f store.Filter, slug string) string {
+	if f != store.Everything {
+		return "location.href = '/?cam=" + slug + "'"
+	}
+	return "$device = '" + slug + "'; document.getElementById('clips').scrollIntoView({behavior: 'smooth'})"
+}
+
+func watchedAction(c store.Clip) string { return "@post('/clips/" + id(c.ID) + "/watched')" }
 
 // TrackName tells several of a kind apart: "Person 1", "Person 2", "Dog".
 func TrackName(all []store.Track, i int) string {
@@ -275,7 +344,7 @@ func (s Section) Last() *store.Clip {
 	if len(s.Clips) == 0 {
 		return nil
 	}
-	return &s.Clips[len(s.Clips)-1]
+	return &s.Clips[len(s.Clips)-1].Clip
 }
 
 // Browsers keep videos and pictures for a while. The time in the address makes sure that a file

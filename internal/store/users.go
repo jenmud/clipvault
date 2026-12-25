@@ -50,7 +50,7 @@ func (s *Store) migrateUsers() error {
 			return err
 		}
 	}
-	if _, err := tx.Exec(userSchema); err != nil {
+	if _, err := tx.Exec(userSchema + userForgotten); err != nil {
 		return err
 	}
 	// Before there were users there was one password.

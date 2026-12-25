@@ -5,6 +5,7 @@ Records Google Nest cameras when they see something, and shows the clips on a we
 - **Records by itself** on a Nest person, motion or doorbell event
 - **Finds people, faces, vehicles and animals** in each clip, on your own machine
 - Clips by camera, newest first, updating live; full-screen player; **live view** with sound
+- Clips you haven't watched are marked **New**, for each user separately, and every clip says what was spotted in it
 - **Keep** clips so nothing deletes them; a **schedule** and a size limit for the rest
 - Large, medium or small thumbnails, or a list; dark, or light at the press of a button
 - **Users and passwords** for everything, videos included

@@ -25,6 +25,7 @@ templ Page(vm LibraryVM) {
 					@StatusPill(vm.Status, len(vm.Problems) > 0)
 				</div>
 				@Problems(vm.Problems)
+				@WhatsNew(vm.Seen, vm.News, vm.Vision)
 				@Stats(vm.Totals, vm.Plan)
 				@LiveBar(vm.Live)
 			</header>
@@ -77,6 +78,38 @@ templ Page(vm LibraryVM) {
 			<div id="toasts" class="pointer-events-none fixed bottom-24 left-1/2 z-50 flex -translate-x-1/2 flex-col items-center gap-2"></div>
 		</body>
 	</html>
+}
+
+// WhatsNew says which cameras have clips this user has not watched yet, and what is in them.
+templ WhatsNew(f store.Filter, news []store.News, vision bool) {
+	<div id="whats-new">
+		if n := newsCount(news); n > 0 {
+			<section class="news" aria-label="New clips">
+				<div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+					<h2 class="flex items-center gap-2.5 text-lg font-semibold tracking-tight">
+						<span class="size-2.5 rounded-full bg-accent"></span>
+						{ plural(n, "new clip") }
+					</h2>
+					<button type="button" class="link min-h-11 text-sm" data-on:click="@post('/clips/watched')">Mark all as watched</button>
+				</div>
+				<ul class="news-list">
+					for _, d := range news {
+						<li>
+							<button type="button" class="news-item" data-on:click={ newsAction(f, store.Slug(d.Device)) }>
+								<span class="new-count">{ strconv.Itoa(d.Count) }</span>
+								<span class="min-w-0">
+									<span class="block text-sm font-semibold">{ store.DeviceName(d.Device) }</span>
+									if s := newsSpots(d, vision); s != "" {
+										<span class="block text-sm text-soft">{ s }</span>
+									}
+								</span>
+							</button>
+						</li>
+					}
+				</ul>
+			</section>
+		}
+	</div>
 }
 
 // StillNote says where the clips without movement went.
@@ -235,7 +268,11 @@ templ DeviceNav(devs []store.Device) {
 		<select class="picker sm:hidden" aria-label="Camera" data-bind:device data-on:change="window.scrollTo({top: 0, behavior: 'smooth'})">
 			<option value="all">All cameras</option>
 			for _, d := range devs {
-				<option value={ d.Slug() }>{ d.Name() } ({ id(int64(d.Count)) })</option>
+				if d.New > 0 {
+					<option value={ d.Slug() }>{ d.Name() } ({ id(int64(d.New)) } new)</option>
+				} else {
+					<option value={ d.Slug() }>{ d.Name() } ({ id(int64(d.Count)) })</option>
+				}
 			}
 		</select>
 		<button type="button" class="chip max-sm:hidden" data-class:chip-on="$device == 'all'" data-on:click={ pick("all") }>
@@ -245,7 +282,11 @@ templ DeviceNav(devs []store.Device) {
 			<button type="button" class="chip max-sm:hidden" data-class:chip-on={ isActive(d.Slug()) } data-on:click={ pick(d.Slug()) }>
 				<span class={ "size-1.5 rounded-full", templ.KV("bg-green", isFresh(d.Latest)), templ.KV("bg-soft/40", !isFresh(d.Latest)) }></span>
 				{ d.Name() }
-				<span class="chip-count">{ id(int64(d.Count)) }</span>
+				if d.New > 0 {
+					<span class="new-count">{ id(int64(d.New)) } new</span>
+				} else {
+					<span class="chip-count">{ id(int64(d.Count)) }</span>
+				}
 			</button>
 		}
 	</div>
@@ -342,9 +383,12 @@ templ DeviceSection(s Section) {
 
 templ DeviceHeader(d store.Device) {
 	<div id={ "head-" + d.Slug() } class="mb-5 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
-		<div class="flex items-baseline gap-3">
+		<div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
 			<h2 class="text-2xl font-semibold tracking-tight sm:text-3xl">{ d.Name() }</h2>
 			<span class="text-sm tabular-nums text-soft">{ plural(d.Count, "clip") } · { HumanBytes(d.Bytes) }</span>
+			if d.New > 0 {
+				<span class="new-count self-center">{ id(int64(d.New)) } new</span>
+			}
 		</div>
 		if d.Count > 0 {
 			<p class="text-xs text-soft">
@@ -372,12 +416,12 @@ templ LoadMore(slug string, last *store.Clip, hasMore bool) {
 }
 
 // ClipCard looks right in every layout: the styles move its parts around.
-templ ClipCard(c store.Clip, fresh bool) {
-	<article id={ "clip-" + id(c.ID) } class={ "clip-card", templ.KV("clip-fresh", fresh) } data-kept?={ c.Kept }>
-		<button type="button" class="clip-open" data-on:click={ playAction(c) } aria-label={ "Play " + c.DeviceName() + " clip, " + dayLabel(c.RecordedAt) + " at " + timeOfDay(c.RecordedAt) }>
+templ ClipCard(c Card, fresh bool) {
+	<article id={ "clip-" + id(c.ID) } class={ "clip-card", templ.KV("clip-fresh", fresh), templ.KV("clip-unwatched", c.New) } data-kept?={ c.Kept }>
+		<button type="button" class="clip-open" data-on:click={ playAction(c.Clip) } aria-label={ cardName(c) }>
 			<span class="clip-picture">
 				if c.Thumb != "" {
-					<img src={ thumbURL(c) } alt="" loading="lazy" decoding="async"/>
+					<img src={ thumbURL(c.Clip) } alt="" loading="lazy" decoding="async"/>
 				} else {
 					<span class="grid size-full place-items-center text-soft">
 						@iconLens("size-8")
@@ -389,7 +433,7 @@ templ ClipCard(c store.Clip, fresh bool) {
 				<span class="clip-tick">
 					@iconTick("size-4")
 				</span>
-				if fresh || isFresh(c.RecordedAt) {
+				if c.New {
 					<span class="clip-new">New</span>
 				}
 				if c.Duration > 0 {
@@ -408,7 +452,12 @@ templ ClipCard(c store.Clip, fresh bool) {
 				<span class="clip-day">{ dayLabel(c.RecordedAt) }</span>
 				<span class="clip-found">
 					for _, f := range found(c) {
-						<span class="tag">{ f }</span>
+						<span class="tag">
+							if f.Kind != "" {
+								<span class={ "tag-dot", "track-" + f.Kind }></span>
+							}
+							{ f.Text }
+						</span>
 					}
 				</span>
 				<span class="clip-size">{ HumanBytes(c.Size) }</span>
@@ -482,10 +531,14 @@ templ PlayerFound(c store.Clip, tracks []store.Track, vision bool) {
 	</div>
 }
 
-templ PlayerBody(c store.Clip, newer, older *store.Clip, tracks []store.Track, vision, admin bool) {
+templ PlayerBody(c store.Clip, newer, older *store.Clip, tracks []store.Track, vision, admin, unwatched bool) {
 	<div id="player-body" class="sheet">
 		<div class="relative">
-			<video id="player-video" data-clip={ id(c.ID) } class="aspect-video max-h-[70vh] w-full bg-black" src={ mediaURL(c) } poster={ poster(c) } controls autoplay playsinline preload="auto"></video>
+			<video id="player-video" data-clip={ id(c.ID) } class="aspect-video max-h-[70vh] w-full bg-black" src={ mediaURL(c) } poster={ poster(c) } controls autoplay playsinline preload="auto"
+				if unwatched {
+					data-on:playing__once={ watchedAction(c) }
+				}
+			></video>
 			<canvas id="player-boxes" class="pointer-events-none absolute inset-0 size-full" data-ignore-morph></canvas>
 			<button type="button" class="player-x" aria-label="Close" data-on:click="document.getElementById('btn-close').click()">
 				@iconX("size-5")

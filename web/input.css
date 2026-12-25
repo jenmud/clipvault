@@ -160,19 +160,27 @@
   .clip-text { @apply mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-sm; }
   .clip-time { @apply inline-flex items-center gap-1.5 font-semibold tabular-nums whitespace-nowrap; }
   .clip-day { @apply whitespace-nowrap text-soft; }
-  .clip-found { @apply ml-auto flex gap-1; }
+  .clip-found { @apply flex w-full flex-wrap gap-1; }
   .clip-size { display: none; }
-  .tag { @apply rounded-full bg-fill px-2 py-0.5 text-xs font-medium whitespace-nowrap first-letter:uppercase; display: inline-block; }
+  .tag { @apply rounded-full bg-fill px-2 py-0.5 text-xs font-medium whitespace-nowrap items-center gap-1.5; display: inline-flex; }
+  .tag-dot { @apply size-2 shrink-0 rounded-full; }
   .clip-length, .clip-new { @apply absolute bottom-2 rounded-full px-2 py-0.5 text-xs font-medium tabular-nums text-white; background: rgb(0 0 0 / .6); }
   .clip-length { right: .5rem; }
-  .clip-new { left: .5rem; background: #0071e3; }
+  .clip-new { left: .5rem; background: var(--accent); @apply font-semibold; }
+  /* Not watched yet: a frame around the picture and a dot by the time. */
+  .clip-unwatched .clip-picture { box-shadow: 0 0 0 3px var(--accent); }
+  .clip-unwatched .clip-time::before { content: ""; @apply size-2 shrink-0 rounded-full bg-accent; }
+  .new-count { @apply inline-grid min-h-5 min-w-5 shrink-0 place-items-center rounded-full bg-accent px-2 text-xs font-semibold whitespace-nowrap text-white tabular-nums; }
+  .news { @apply mt-6 rounded-3xl bg-card p-4 sm:mt-8 sm:p-6; }
+  .news-list { @apply mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-3; }
+  .news-item { @apply flex min-h-14 w-full items-center gap-3 rounded-2xl bg-fill px-4 py-2.5 text-left transition duration-300 ease-smooth active:scale-[.98]; }
   .clip-play {
     @apply absolute inset-0 m-auto grid size-12 place-items-center rounded-full text-white opacity-0;
     background: rgb(0 0 0 / .5); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
     scale: .8; transition: opacity .3s, scale .45s var(--ease-smooth);
   }
   @media (hover: hover) {
-    .clip-open:hover .clip-picture { box-shadow: 0 14px 34px rgb(0 0 0 / .22); }
+    .clip-card:not(.clip-unwatched) .clip-open:hover .clip-picture { box-shadow: 0 14px 34px rgb(0 0 0 / .22); }
     .clip-open:hover img { scale: 1.04; }
     body:not(.selecting) .clip-open:hover .clip-play { opacity: 1; scale: 1; }
   }
@@ -184,7 +192,8 @@
   [data-layout="small"] .clip-grid { grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr)); gap: 1rem .75rem; }
   [data-layout="small"] .clip-picture { @apply rounded-xl; }
   [data-layout="small"] .clip-text { @apply mt-1.5 gap-x-1.5 text-xs; }
-  [data-layout="small"] .clip-found { display: none; }
+  [data-layout="small"] .tag { @apply px-1.5 text-[11px]; }
+  [data-layout="list"] .clip-found { @apply ml-auto w-auto justify-end; }
   [data-layout="small"] :is(.clip-length, .clip-new) { @apply bottom-1.5 px-1.5 text-[10px]; }
 
   [data-layout="list"] .clip-grid { @apply gap-0 overflow-hidden rounded-3xl bg-card; grid-template-columns: 1fr; }
@@ -192,7 +201,8 @@
   [data-layout="list"] .clip-open:hover { @apply bg-fill; }
   [data-layout="list"] .clip-open:focus-visible { outline-offset: -3px; }
   [data-layout="list"] .clip-card + .clip-card { border-top: 1px solid var(--line); }
-  [data-layout="list"] .clip-picture { @apply w-28 shrink-0 rounded-lg sm:w-32; box-shadow: none !important; }
+  [data-layout="list"] .clip-picture { @apply w-28 shrink-0 rounded-lg sm:w-32; }
+  [data-layout="list"] .clip-card:not(.clip-unwatched, .picked) .clip-picture { box-shadow: none; }
   [data-layout="list"] .clip-play { @apply size-8; }
   [data-layout="list"] :is(.clip-length, .clip-new) { @apply bottom-1 px-1.5 text-[10px]; }
   [data-layout="list"] .clip-text { @apply mt-0 min-w-0 flex-1 gap-x-4; }
@@ -201,11 +211,10 @@
   @media (width < 40rem) {
     .clip-grid { grid-template-columns: 1fr 1fr; gap: 1.1rem .75rem; }
     .clip-text { @apply mt-1.5 gap-x-1.5 text-xs; }
-    .clip-found { @apply ml-0 w-full; }
+    [data-layout="list"] .clip-found { @apply ml-0 w-full justify-start; }
     .clip-picture { @apply rounded-xl; }
     [data-layout="large"] .clip-grid { grid-template-columns: 1fr; gap: 1.5rem; }
     [data-layout="large"] .clip-text { @apply text-sm; }
-    [data-layout="large"] .clip-found { @apply ml-auto w-auto; }
     [data-layout="small"] .clip-grid { grid-template-columns: 1fr 1fr 1fr; gap: .75rem .5rem; }
     [data-layout="small"] .clip-text { @apply px-0.5 text-[11px]; }
     [data-layout="list"] .clip-text { @apply gap-x-2 text-sm; }

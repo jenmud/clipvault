@@ -223,7 +223,8 @@ func TestBoxesArriveLater(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{cfg: config.Config{Vision: true}, store: st}
+	s := &Server{cfg: config.Config{Vision: true}, store: st,
+		status: func() recorder.Status { return recorder.Status{} }, wrong: func() []health.Problem { return nil }}
 	play := func() string {
 		w, r := httptest.NewRecorder(), httptest.NewRequest("GET", "/clips/1/play", nil)
 		r.SetPathValue("id", "1")

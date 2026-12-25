@@ -54,6 +54,7 @@ type Device struct {
 	Count  int
 	Bytes  int64
 	Latest time.Time
+	New    int // clips the user has not watched yet; the pages fill this in
 }
 
 func (d Device) Name() string { return DeviceName(d.Key) }
