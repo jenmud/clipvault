@@ -130,7 +130,8 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, code int, c temp
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(code)
-	if err := c.Render(r.Context(), w); err != nil && !errors.Is(err, context.Canceled) {
+	ck, err := r.Cookie("theme") // light unless someone chose otherwise
+	if err := c.Render(views.WithTheme(r.Context(), err == nil && ck.Value == "dark"), w); err != nil && !errors.Is(err, context.Canceled) {
 		s.log.Warn("render", "err", err)
 	}
 }

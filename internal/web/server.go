@@ -39,7 +39,7 @@ var assets embed.FS
 
 func init() {
 	h := sha256.New()
-	for _, p := range []string{"css/app.css", "js/app.js", "js/datastar.js"} {
+	for _, p := range []string{"css/app.css", "js/app.js", "js/theme.js", "js/datastar.js"} {
 		b, err := assets.ReadFile("assets/" + p)
 		if err != nil {
 			panic(err) // they are part of the program
@@ -585,7 +585,7 @@ func (s *Server) play(w http.ResponseWriter, r *http.Request) {
 	}
 	sse := datastar.NewSSE(w, r)
 	_ = sse.PatchElementTempl(views.PlayerBody(c, newer, older, tracks, s.cfg.Vision, s.user(r.Context()).Admin))
-	_ = sse.MarshalAndPatchSignals(map[string]any{"open": true, "sure": false})
+	_ = sse.MarshalAndPatchSignals(map[string]any{"open": true, "sure": false, "allTracks": false})
 	_ = sse.ExecuteScript(startAt(seenBy(r), tracks) + openBoxes)
 }
 

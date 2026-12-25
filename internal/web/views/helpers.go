@@ -1,6 +1,7 @@
 package views
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"slices"
@@ -16,6 +17,20 @@ import (
 
 // AssetVersion changes with the scripts and styles, so that browsers don't use old ones after an update.
 var AssetVersion string
+
+type themeKey struct{}
+
+// WithTheme makes the pages dark or light.
+func WithTheme(ctx context.Context, dark bool) context.Context {
+	return context.WithValue(ctx, themeKey{}, dark)
+}
+
+func theme(ctx context.Context) string {
+	if dark, _ := ctx.Value(themeKey{}).(bool); dark {
+		return "dark"
+	}
+	return "light"
+}
 
 func asset(path string) string { return "/assets/" + path + "?v=" + AssetVersion }
 
@@ -147,6 +162,16 @@ func moment(t time.Time) string { return t.Format("Monday 2 January, 3:04 PM") }
 func filterAction(f store.Filter) string {
 	return "location.href = '/?seen=" + string(f) + "&cam=' + $device"
 }
+
+// filterChosen is the same for the menu on phones.
+const filterChosen = "location.href = '/?seen=' + el.value + '&cam=' + $device"
+
+// sightingsFirst is how many pictures a phone shows before asking for the rest: two rows. The
+// styles have the same number.
+const sightingsFirst = 8
+
+// tracksFirst is the same for what was found in the clip in the player.
+const tracksFirst = 6
 
 // togglePick picks one more picture, or takes it out again.
 func togglePick(f store.Filter, id int64) string {
@@ -287,7 +312,7 @@ func pick(slug string) string {
 func isActive(slug string) string { return "$device == '" + slug + "'" }
 
 func signals(vm LibraryVM) string {
-	return fmt.Sprintf("{device: '%s', open: false, sure: false, ver: %d, seen: '%s'}", vm.Camera, vm.Version, vm.Seen)
+	return fmt.Sprintf("{device: '%s', open: false, sure: false, allSeen: %t, allTracks: false, ver: %d, seen: '%s'}", vm.Camera, len(vm.Seen.Picks()) > 0, vm.Version, vm.Seen)
 }
 
 func HumanBytes(n int64) string {

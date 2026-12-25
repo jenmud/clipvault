@@ -15,7 +15,7 @@
   --font-sans: "Inter Packed", system-ui, sans-serif;
   --ease-smooth: cubic-bezier(.22, .8, .2, 1);
 }
-/* The colours follow the device, light or dark. */
+/* Light, or dark for those who switch to it. */
 @theme inline {
   --color-page: var(--page);
   --color-card: var(--card);
@@ -37,13 +37,11 @@
     --fill: rgb(0 0 0 / .06); --raised: #fff; --field: #fff; --glass: rgb(245 245 247 / .78);
     --accent: #0071e3; --link: #0066cc; --warn: #a24a00; --green: #28a745; --danger: #d70015;
   }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      color-scheme: dark;
-      --page: #000; --card: #1c1c1e; --fg: #f5f5f7; --soft: #98989d; --line: rgb(255 255 255 / .13);
-      --fill: rgb(255 255 255 / .1); --field: rgb(255 255 255 / .1); --raised: #636366; --glass: rgb(0 0 0 / .7);
-      --accent: #0a84ff; --link: #2997ff; --warn: #ffb340; --green: #30d158; --danger: #ff453a;
-    }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --page: #000; --card: #1c1c1e; --fg: #f5f5f7; --soft: #98989d; --line: rgb(255 255 255 / .13);
+    --fill: rgb(255 255 255 / .1); --field: rgb(255 255 255 / .1); --raised: #636366; --glass: rgb(0 0 0 / .7);
+    --accent: #0a84ff; --link: #2997ff; --warn: #ffb340; --green: #30d158; --danger: #ff453a;
   }
   /* The player and live view are dark whatever the device says, like a cinema. */
   .cinema {
@@ -73,6 +71,9 @@
   .top-link { @apply flex min-h-11 items-center rounded-full px-2 text-[13px] text-soft transition-colors duration-300 hover:text-fg sm:px-3; }
   .top-link[aria-current] { @apply font-medium text-fg; }
 
+  [data-theme="light"] .moon, [data-theme="dark"] .sun { opacity: 0; rotate: 60deg; scale: .5; }
+  .sun, .moon { transform-origin: center; transition: opacity .3s, rotate .5s var(--ease-smooth), scale .5s var(--ease-smooth); }
+
   .page-nav {
     @apply sticky top-0 z-30 mt-7 border-b border-line sm:mt-10;
     background: var(--glass);
@@ -90,6 +91,16 @@
   }
   .segment-icon { @apply w-10 px-0; }
   .segment-icon[aria-pressed="true"]::before { view-transition-name: layout-pill; }
+
+  /* On a phone the rows of choices are menus, so nothing has to be scrolled sideways. */
+  .picker {
+    @apply h-11 w-full truncate rounded-full bg-fill pr-9 pl-4 text-[15px] font-medium text-fg;
+    appearance: none; background-repeat: no-repeat; background-position: right .9rem center; background-size: 1rem;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238e8e93' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 9 7 7 7-7'/%3E%3C/svg%3E");
+  }
+  .picker option { background: var(--card); color: var(--fg); }
+  .live-bar { @apply grid grid-cols-2 items-center gap-2 sm:flex sm:flex-wrap; }
+  @media (width < 40rem) { .live-bar .chip { @apply min-w-0 shrink justify-start whitespace-normal text-left leading-tight; } }
 
   .chip, .pill-btn, .bar-btn { @apply inline-flex shrink-0 items-center justify-center gap-2 rounded-full text-sm font-medium whitespace-nowrap transition duration-300 ease-smooth active:scale-[.96]; }
   .chip { @apply bg-fill px-3.5 py-1.5 text-fg; }
@@ -133,8 +144,9 @@
   .day:has(:checked) { @apply bg-accent text-white; }
   .day:has(:focus-visible) { outline: 3px solid color-mix(in srgb, var(--accent) 65%, transparent); outline-offset: 2px; }
 
-  .sightings { @apply flex gap-2 overflow-x-auto pb-2 sm:max-h-80 sm:flex-wrap sm:overflow-y-auto; }
-  .sighting { @apply w-20 shrink-0 rounded-2xl p-1.5 text-center text-[11px] leading-tight text-soft transition duration-300 ease-smooth hover:bg-fill hover:text-fg sm:w-24; }
+  .sightings { @apply grid grid-cols-4 gap-1 sm:flex sm:max-h-80 sm:flex-wrap sm:gap-2 sm:overflow-y-auto sm:pb-2; }
+  @media (width < 40rem) { .sightings:not(.sightings-all) > :nth-child(n+9) { display: none; } }
+  .sighting { @apply min-w-0 shrink-0 rounded-2xl p-1.5 text-center text-[11px] leading-tight text-soft transition duration-300 ease-smooth hover:bg-fill hover:text-fg sm:w-24; }
   .sighting img { @apply mb-1.5 aspect-square w-full rounded-xl bg-fill object-cover; }
   .sighting > span { @apply block truncate; }
   .sighting-on { @apply text-fg; background: color-mix(in srgb, var(--accent) 16%, transparent); }
@@ -228,6 +240,9 @@
   /* ---- player ---- */
   .sheet { @apply overflow-hidden rounded-3xl bg-[#111113]; box-shadow: 0 40px 90px rgb(0 0 0 / .6), 0 0 0 1px rgb(255 255 255 / .1); }
   .track { @apply flex shrink-0 items-center gap-2 rounded-full bg-fill py-1 pr-4 pl-1 transition duration-300 hover:bg-white/20; }
+  .tracks { @apply grid grid-cols-2 gap-2 sm:flex sm:min-w-0 sm:flex-1 sm:overflow-x-auto; }
+  @media (width < 40rem) { .tracks:not(.tracks-all) > :nth-child(n+7) { display: none; } }
+  .track > :last-child { @apply min-w-0; }
   .strip { @apply relative h-3 bg-white/[0.06]; }
   .player-x { display: none; }
   .mark { @apply absolute inset-y-0 rounded-full opacity-90 transition hover:opacity-100; }

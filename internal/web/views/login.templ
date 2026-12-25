@@ -4,7 +4,7 @@ import "clipvault/internal/store"
 
 templ Login(set bool, next, name, problem string) {
 	<!DOCTYPE html>
-	<html lang="en">
+	<html lang="en" data-theme={ theme(ctx) }>
 		<head>
 			@head("Sign in · ClipVault")
 		</head>

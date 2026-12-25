@@ -11,7 +11,7 @@ import (
 
 templ Page(vm LibraryVM) {
 	<!DOCTYPE html>
-	<html lang="en">
+	<html lang="en" data-theme={ theme(ctx) }>
 		<head>
 			@head("ClipVault · Security recordings")
 			<script type="module" src={ asset("js/datastar.js") }></script>
@@ -29,9 +29,14 @@ templ Page(vm LibraryVM) {
 				@LiveBar(vm.Live)
 			</header>
 			<nav class="page-nav">
-				<div class="wrap">
-					<div class="no-scrollbar flex overflow-x-auto pt-2.5">
-						<div class="segments" role="group" aria-label="Show clips with">
+				<div class="wrap max-sm:grid max-sm:grid-cols-2 max-sm:gap-2 max-sm:py-2.5">
+					<div class="min-w-0 sm:pt-2.5">
+						<select class="picker sm:hidden" aria-label="Show clips with" data-on:change={ filterChosen }>
+							for _, f := range filters(vm.Vision) {
+								<option value={ string(f) } selected?={ f == vm.Seen.Base() }>{ filterName(f) }</option>
+							}
+						</select>
+						<div class="segments max-sm:hidden" role="group" aria-label="Show clips with">
 							for _, f := range filters(vm.Vision) {
 								<button type="button" class="segment" aria-pressed={ strconv.FormatBool(f == vm.Seen.Base()) } data-on:click={ filterAction(f) }>
 									if f == vm.Seen.Base() {
@@ -120,8 +125,8 @@ templ Problems(list []health.Problem) {
 templ LiveBar(cams []recorder.LiveCamera) {
 	<div id="live-bar">
 		if len(cams) > 0 {
-			<div class="no-scrollbar -mx-4 mt-5 flex items-center gap-2 overflow-x-auto px-4 sm:mx-0 sm:mt-8 sm:flex-wrap sm:px-0" role="group" aria-label="Watch live">
-				<span class="mr-1 shrink-0 text-sm font-medium text-soft">Watch live</span>
+			<div class="live-bar mt-5 sm:mt-8" role="group" aria-label="Watch live">
+				<span class="col-span-full mr-1 text-sm font-medium text-soft">Watch live</span>
 				for _, c := range cams {
 					if c.OK {
 						<button type="button" class="chip" data-live={ c.Key } data-name={ c.Name }>
@@ -226,12 +231,18 @@ templ stat(label, value, hint string) {
 }
 
 templ DeviceNav(devs []store.Device) {
-	<div id="device-nav" class="no-scrollbar -mx-1 flex gap-2 overflow-x-auto px-1 py-2.5">
-		<button type="button" class="chip" data-class:chip-on="$device == 'all'" data-on:click={ pick("all") }>
+	<div id="device-nav" class="min-w-0 sm:flex sm:flex-wrap sm:gap-2 sm:py-2.5">
+		<select class="picker sm:hidden" aria-label="Camera" data-bind:device data-on:change="window.scrollTo({top: 0, behavior: 'smooth'})">
+			<option value="all">All cameras</option>
+			for _, d := range devs {
+				<option value={ d.Slug() }>{ d.Name() } ({ id(int64(d.Count)) })</option>
+			}
+		</select>
+		<button type="button" class="chip max-sm:hidden" data-class:chip-on="$device == 'all'" data-on:click={ pick("all") }>
 			All cameras
 		</button>
 		for _, d := range devs {
-			<button type="button" class="chip" data-class:chip-on={ isActive(d.Slug()) } data-on:click={ pick(d.Slug()) }>
+			<button type="button" class="chip max-sm:hidden" data-class:chip-on={ isActive(d.Slug()) } data-on:click={ pick(d.Slug()) }>
 				<span class={ "size-1.5 rounded-full", templ.KV("bg-green", isFresh(d.Latest)), templ.KV("bg-soft/40", !isFresh(d.Latest)) }></span>
 				{ d.Name() }
 				<span class="chip-count">{ id(int64(d.Count)) }</span>
@@ -253,7 +264,7 @@ templ Sightings(f store.Filter, list []store.Sighting, clips bool) {
 						<p class="text-sm text-soft">Pick a picture to see only its video. You can pick several.</p>
 					}
 				</div>
-				<div class="sightings" role="group" aria-label={ filterName(f.Base()) + " to pick videos by" }>
+				<div class="sightings" data-class:sightings-all="$allSeen" role="group" aria-label={ filterName(f.Base()) + " to pick videos by" }>
 					for _, g := range list {
 						<button
 							type="button"
@@ -270,6 +281,9 @@ templ Sightings(f store.Filter, list []store.Sighting, clips bool) {
 						</button>
 					}
 				</div>
+				if len(list) > sightingsFirst {
+					<button type="button" class="pill-btn mt-3 w-full sm:hidden" data-show="!$allSeen" data-on:click="$allSeen = true">Show all { strconv.Itoa(len(list)) } pictures</button>
+				}
 			</div>
 		} else if clips && f.Base() != store.Everything && f.Base() != store.Kept && f.Base() != store.Still {
 			<p class="mb-8 text-sm text-soft">Pictures of the { string(f.Base()) } appear here once these clips have been searched again. That happens in the background.</p>
@@ -434,8 +448,8 @@ templ PlayerFound(c store.Clip, tracks []store.Track, vision bool) {
 			</div>
 		}
 		if len(tracks) > 0 {
-			<div class="flex items-center gap-2 border-b border-line p-3 sm:px-5">
-				<div class="no-scrollbar flex min-w-0 flex-1 gap-2 overflow-x-auto">
+			<div class="flex items-center gap-2 border-b border-line p-3 max-sm:flex-col max-sm:items-stretch sm:px-5">
+				<div class="tracks no-scrollbar" data-class:tracks-all="$allTracks">
 					for i, t := range tracks {
 						<button type="button" class="track" data-on:click={ seekTo(trackStart(t)) } title={ "Go to " + at(trackStart(t)) }>
 							if t.HasFace {
@@ -450,7 +464,12 @@ templ PlayerFound(c store.Clip, tracks []store.Track, vision bool) {
 						</button>
 					}
 				</div>
-				<button id="btn-boxes" type="button" class="chip" aria-pressed="true" title="Show or hide the boxes (b)">Boxes</button>
+				<div class="flex gap-2">
+					if len(tracks) > tracksFirst {
+						<button type="button" class="chip flex-1 sm:hidden" data-show="!$allTracks" data-on:click="$allTracks = true">Show all { strconv.Itoa(len(tracks)) }</button>
+					}
+					<button id="btn-boxes" type="button" class="chip max-sm:flex-1" aria-pressed="true" title="Show or hide the boxes (b)">Boxes</button>
+				</div>
 			</div>
 		} else if vision && c.Seen.Waiting() {
 			<p class="border-b border-line px-4 py-3 text-xs text-soft sm:px-5">Not searched for people and movement yet. This happens in the background.</p>

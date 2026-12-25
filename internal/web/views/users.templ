@@ -5,7 +5,7 @@ import "clipvault/internal/store"
 // Users is where admins manage everyone, and where anyone changes their own password.
 templ Users(me store.User, list []store.User, done, problem string) {
 	<!DOCTYPE html>
-	<html lang="en">
+	<html lang="en" data-theme={ theme(ctx) }>
 		<head>
 			@head("Users · ClipVault")
 		</head>

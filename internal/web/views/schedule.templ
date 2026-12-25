@@ -5,7 +5,7 @@ import "strconv"
 // Schedule is where admins say when clips are deleted.
 templ Schedule(vm ScheduleVM) {
 	<!DOCTYPE html>
-	<html lang="en">
+	<html lang="en" data-theme={ theme(ctx) }>
 		<head>
 			@head("Schedule · ClipVault")
 		</head>

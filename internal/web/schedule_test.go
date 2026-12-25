@@ -227,3 +227,18 @@ func TestLayoutIsRemembered(t *testing.T) {
 		}
 	}
 }
+
+func TestTheme(t *testing.T) {
+	x := newSite(t)
+	for cookie, want := range map[string]string{"": "light", "theme=dark": "dark", "theme=light": "light", "theme=x": "light"} {
+		for _, page := range []string{"/", "/schedule"} {
+			r := httptest.NewRequest("GET", page, nil)
+			r.Header.Set("Cookie", cookie)
+			w := httptest.NewRecorder()
+			x.h.ServeHTTP(w, r)
+			if !strings.Contains(w.Body.String(), `data-theme="`+want+`"`) {
+				t.Errorf("%s with %q isn't %s", page, cookie, want)
+			}
+		}
+	}
+}
