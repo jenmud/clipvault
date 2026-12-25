@@ -132,6 +132,7 @@ func run(log *slog.Logger) error {
 
 	k := &keeper{cfg: cfg, dir: dir, db: db, purger: purger, status: rec.Status, started: time.Now(), log: log}
 	go k.limit(ctx, newClips(ctx, broker))
+	go k.clean(ctx)
 	monitor := &health.Monitor{
 		Checks: []func(context.Context) []health.Problem{k.storage, k.cameras}, Store: db, Log: log,
 		Changed: func() { broker.Publish(events.Event{Kind: events.Status}) },

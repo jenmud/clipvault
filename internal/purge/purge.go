@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -183,8 +184,30 @@ func (p *Purger) Shrink(ctx context.Context, limit int64) (deleted int, over int
 // Delete removes one clip that someone picked, however new it is. A clip that is already gone is
 // not an error.
 func (p *Purger) Delete(ctx context.Context, id int64) error {
+	_, err := p.DeleteAll(ctx, []int64{id})
+	return err
+}
+
+// DeleteAll does that for several clips. One that can't be deleted doesn't stop the others; the
+// error says why for each such reason.
+func (p *Purger) DeleteAll(ctx context.Context, ids []int64) (gone []int64, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	var errs []error
+	for _, id := range ids {
+		if err := p.picked(ctx, id); err == nil {
+			gone = append(gone, id)
+		} else if !slices.ContainsFunc(errs, func(e error) bool { return e.Error() == err.Error() }) {
+			errs = append(errs, err)
+		}
+	}
+	if len(gone) > 0 {
+		p.broker.Publish(events.Event{Kind: events.Removed, IDs: gone})
+	}
+	return gone, errors.Join(errs...)
+}
+
+func (p *Purger) picked(ctx context.Context, id int64) error {
 	c, err := p.store.Get(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil
@@ -214,7 +237,6 @@ func (p *Purger) Delete(ctx context.Context, id int64) error {
 		}
 		return nil
 	}
-	p.broker.Publish(events.Event{Kind: events.Removed, IDs: []int64{id}})
 	p.log.Info("deleted clip", "path", c.Path)
 	return nil
 }

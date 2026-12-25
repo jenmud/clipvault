@@ -5,7 +5,8 @@ Records Google Nest cameras when they see something, and shows the clips on a we
 - **Records by itself** on a Nest person, motion or doorbell event
 - **Finds people, faces, vehicles and animals** in each clip, on your own machine
 - Clips by camera, newest first, updating live; full-screen player; **live view** with sound
-- **Keep** clips so nothing deletes them; optional size limit for the rest
+- **Keep** clips so nothing deletes them; a **schedule** and a size limit for the rest
+- Large, medium or small thumbnails, or a list; light or dark, like your device
 - **Users and passwords** for everything, videos included
 - **Alerts** when Google signs it out, a camera goes quiet, the drive is unplugged or the disk is full
 
@@ -46,10 +47,12 @@ Set `CLIPVAULT_NTFY_URL` (phone push with [ntfy](https://ntfy.sh); use a long ra
 
 You get one message when something breaks, a daily reminder while it stays broken, and one when it's fixed. For a whole-server check, use a [healthchecks.io](https://healthchecks.io) URL in `CLIPVAULT_HEARTBEAT_URL`.
 
-## Keeping clips
+## Keeping and deleting clips
 
 - The bookmark (or `k`) keeps a clip. Nothing deletes it until you unmark it.
-- `CLIPVAULT_MAX_SIZE=200GB` deletes the oldest unkept clips when the total goes over. Off by default.
+- *Select* picks several clips to delete at once. Shift-click picks a whole row.
+- *Schedule* (admins only) deletes clips older than so many days, on the days and at the time you choose, and sets a size limit above which the oldest go. Both are off until you turn them on. A clean-up that was missed because ClipVault wasn't running happens when it starts again.
+- `CLIPVAULT_MAX_SIZE` and `CLIPVAULT_RETENTION` are what the Schedule page starts with. Once it has been saved, the page decides.
 - Keep the `.clipvault` file in the recordings folder. If it's missing, ClipVault assumes the drive is unplugged and deletes nothing.
 
 ## One database file
@@ -71,6 +74,7 @@ After each clip is saved, ClipVault searches it in the background. The page list
 
 - It finds faces but does **not** recognise anyone.
 - *People*, *Faces*, *Vehicles* and *Animals* show a picture of each one found. Pick one or more to see only those videos. The same person can appear several times.
+- Clips in which nothing moves are hidden, not deleted: find them under *No movement*. Clips you keep, recorded by hand, or set off by a doorbell or a sound always show.
 - Parked vehicles are ignored; only moving ones count.
 - Small, distant or dark figures are missed, and mistakes happen. Not a reliable alarm.
 - Fast with AVX2 (Intel and AMD since about 2015). Without it, including on a Raspberry Pi, set `CLIPVAULT_VISION=off`.
@@ -137,13 +141,13 @@ Set these as environment variables. Flags work too.
 | `CLIPVAULT_STORAGE` | `files` | `database` keeps clips and everything else in one file |
 | `CLIPVAULT_ADDR` | `:8090` | listen address |
 | `CLIPVAULT_WEBHOOK_TOKEN` | *(empty → webhook off)* | bearer token for purges |
-| `CLIPVAULT_RETENTION` | `336h` (14 days) | default purge age |
+| `CLIPVAULT_RETENTION` | `336h` (14 days) | purge age for the webhook, and what the Schedule page starts with |
 | `CLIPVAULT_MIN_RETENTION` | `24h` | purges never touch anything younger |
 | `CLIPVAULT_SETTLE` | `10s` | quiet time before indexing a new file |
 | `CLIPVAULT_RESCAN` | `10m` | full re-scan interval |
 | `CLIPVAULT_AUTH` | `on` | `off` lets anyone in, as an admin |
 | `CLIPVAULT_TUNNEL_HOST` | | host name of `cloudflared`, trusted to say who a visitor is. `docker-compose.yml` sets it |
-| `CLIPVAULT_MAX_SIZE` | `0` (no limit) | delete the oldest unkept clips above this, e.g. `200GB` |
+| `CLIPVAULT_MAX_SIZE` | `0` (no limit) | delete the oldest unkept clips above this, e.g. `200GB`, until the Schedule page is saved |
 | `CLIPVAULT_MIN_FREE` | `5GB` | warn when the disk has less than this left |
 | `CLIPVAULT_QUIET_ALERT` | `48h` | warn when a camera is silent this long; `0` = never |
 | `CLIPVAULT_NTFY_URL`, `CLIPVAULT_NTFY_TOKEN` | | push alerts; the token is only for protected topics |

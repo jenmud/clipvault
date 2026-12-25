@@ -1,0 +1,48 @@
+package views
+
+import "clipvault/internal/store"
+
+// head is what every page starts with.
+templ head(title string) {
+	<meta charset="utf-8"/>
+	<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
+	<meta name="color-scheme" content="light dark"/>
+	<meta name="theme-color" content="#f5f5f7" media="(prefers-color-scheme: light)"/>
+	<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)"/>
+	<title>{ title }</title>
+	<link rel="icon" href="/assets/img/favicon.svg" type="image/svg+xml"/>
+	<link rel="preload" href="/assets/fonts/inter.woff2" as="font" type="font/woff2" crossorigin/>
+	<link rel="stylesheet" href={ asset("css/app.css") }/>
+}
+
+// TopBar leads to the other pages.
+templ TopBar(here string, me store.User) {
+	<div class="top-bar">
+		<div class="wrap flex h-12 items-center gap-1 sm:gap-2">
+			<a href="/" class="mr-auto flex min-h-11 items-center gap-2 text-sm font-semibold tracking-tight">
+				@iconLens("size-5")
+				<span class="hidden min-[26rem]:inline">ClipVault</span>
+			</a>
+			@topLink("/", "Clips", here == "clips")
+			if me.Admin {
+				@topLink("/schedule", "Schedule", here == "schedule")
+			}
+			if me.Name != "" {
+				if me.Admin {
+					@topLink("/users", "Users", here == "users")
+				} else {
+					@topLink("/users", me.Name, here == "users")
+				}
+				<form method="post" action="/logout">
+					<button type="submit" class="top-link" title={ "Signed in as " + me.Name }>Sign out</button>
+				</form>
+			}
+		</div>
+	</div>
+}
+
+templ topLink(href templ.SafeURL, name string, here bool) {
+	<a href={ href } class="top-link" if here {
+		aria-current="page"
+	}><span class="max-w-32 truncate">{ name }</span></a>
+}

@@ -102,7 +102,7 @@ function draw() {
   if (!showBoxes || !v.videoWidth || v.dataset.clip !== tracksFor) return;
   const s = Math.min(W / v.videoWidth, H / v.videoHeight);
   const w = v.videoWidth * s, h = v.videoHeight * s, ox = (W - w) / 2, oy = (H - h) / 2;
-  g.font = "600 11px Inter, system-ui, sans-serif";
+  g.font = `600 11px ${getComputedStyle(document.body).fontFamily}`;
   const seen = tracks.map((t) => [t, where(t.points, v.currentTime)]).filter(([, b]) => b);
   // Darken the rest of the picture, so the eye goes straight to what moves.
   const lit = seen.filter(([t]) => t.kind !== "vehicle");
@@ -251,3 +251,159 @@ window.addEventListener("pagehide", hangUp);
     row.scrollBy(a.left + a.width / 2 - b.left - b.width / 2, a.top + a.height / 2 - b.top - b.height / 2);
   }
 }
+
+// ---- the clips: layouts, movement and selecting ----
+
+const clips = document.getElementById("clips");
+const calm = matchMedia("(prefers-reduced-motion: reduce)");
+const cards = () => [...clips.querySelectorAll(".clip-card")];
+const inView = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.bottom > 0 && r.top < innerHeight; };
+
+// Remember where the cards are, so that they glide when others come or go.
+let places = new WeakMap();
+function note() {
+  places = new WeakMap();
+  for (const c of cards()) if (c.offsetParent) places.set(c, [c.offsetLeft, c.offsetTop - c.parentElement.offsetTop]);
+}
+function glide() {
+  const from = places;
+  note();
+  if (calm.matches) return;
+  for (const c of cards()) {
+    const a = from.get(c), b = places.get(c);
+    if (!a || !b || (a[0] === b[0] && a[1] === b[1]) || !inView(c)) continue;
+    c.animate([{ transform: `translate(${a[0] - b[0]}px, ${a[1] - b[1]}px)` }, { transform: "none" }],
+      { duration: 500, easing: "cubic-bezier(.22, .8, .2, 1)" });
+  }
+}
+let resized = 0;
+new ResizeObserver(() => { cancelAnimationFrame(resized); resized = requestAnimationFrame(note); }).observe(clips);
+
+// Each card in view moves from its old place and size to the new one.
+function setLayout(name) {
+  if (clips.dataset.layout === name) return;
+  document.cookie = `layout=${name}; path=/; max-age=31536000; SameSite=Lax`;
+  const change = () => {
+    clips.dataset.layout = name;
+    for (const b of document.querySelectorAll("[data-set-layout]")) b.setAttribute("aria-pressed", String(b.dataset.setLayout === name));
+    note();
+  };
+  if (!document.startViewTransition || calm.matches) return change();
+  const named = new Set();
+  const mark = () => {
+    for (const c of cards()) if (named.size < 60 && inView(c)) { c.style.viewTransitionName = c.id; named.add(c); }
+  };
+  mark();
+  const t = document.startViewTransition(() => { change(); mark(); });
+  t.ready.catch(() => {}); // another change came first
+  t.finished.finally(() => { for (const c of named) c.style.viewTransitionName = ""; });
+}
+
+function toast(text) {
+  const el = document.createElement("div");
+  el.className = "toast";
+  el.setAttribute("role", "status");
+  el.textContent = text;
+  document.getElementById("toasts").append(el);
+  setTimeout(() => el.remove(), 5000);
+}
+
+// Selecting. The numbers of the selected clips are kept here, as the server may redraw a card any time.
+const bar = document.getElementById("select-bar"), selected = new Set();
+const el = (id) => document.getElementById(id), num = (card) => Number(card.id.slice(5));
+const selecting = () => document.body.classList.contains("selecting");
+let lastPicked = null;
+const many = (n) => (n === 1 ? "1 clip" : `${n} clips`);
+const choosable = () => cards().filter((c) => c.offsetParent && !("kept" in c.dataset)); // of the camera that shows
+
+function sync() {
+  if (!bar) return;
+  const here = new Map(cards().map((c) => [num(c), c]));
+  for (const n of selected) if (!here.has(n) || "kept" in here.get(n).dataset || !here.get(n).offsetParent) selected.delete(n);
+  for (const [n, c] of here) {
+    const on = selected.has(n), b = c.querySelector(".clip-open");
+    if (c.classList.contains("picked") !== on) c.classList.toggle("picked", on);
+    if (selecting()) b.setAttribute("aria-pressed", String(on)); else b.removeAttribute("aria-pressed");
+  }
+  const free = choosable().length, n = selected.size;
+  el("select-count").textContent = n ? many(n) : "Select clips";
+  el("select-delete").disabled = !n;
+  el("select-all").disabled = !free;
+  el("select-all").textContent = n && n === free ? "Select none" : "Select all";
+  if (!n) sure(false);
+}
+function sure(on) {
+  el("select-ask").hidden = on;
+  el("select-sure").hidden = !on;
+}
+function select(on) {
+  document.body.classList.toggle("selecting", on);
+  bar.inert = !on;
+  const b = el("btn-select");
+  b.setAttribute("aria-pressed", String(on));
+  b.textContent = on ? "Done" : "Select";
+  selected.clear();
+  lastPicked = null;
+  sure(false);
+  sync();
+}
+async function deletePicked() {
+  const ids = [...selected], yes = el("select-yes");
+  yes.disabled = true;
+  try {
+    const r = await fetch("/clips/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids }) });
+    if (r.status === 401) { location.href = "/login"; return; }
+    const out = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(out.error || "ClipVault refused.");
+    if (out.failed) toast(`${many(out.deleted)} deleted, ${out.failed} not: ${out.error}`);
+    else toast(`${many(out.deleted)} deleted`);
+    select(false); // the live stream takes the cards away
+  } catch (e) {
+    toast(`Not deleted: ${e.message}`);
+    sure(false);
+  } finally {
+    yes.disabled = false;
+  }
+}
+
+if (bar) {
+  el("btn-select").addEventListener("click", () => select(!selecting()));
+  el("select-done").addEventListener("click", () => { select(false); el("btn-select").focus({ preventScroll: true }); });
+  el("select-all").addEventListener("click", () => {
+    const all = choosable(), none = selected.size === all.length;
+    selected.clear();
+    if (!none) for (const c of all) selected.add(num(c));
+    sync();
+  });
+  el("select-delete").addEventListener("click", () => { sure(true); el("select-no").focus(); });
+  el("select-no").addEventListener("click", () => sure(false));
+  el("select-yes").addEventListener("click", deletePicked);
+  // While selecting, a click on a card picks it instead of playing it. Shift picks all up to it.
+  document.addEventListener("click", (e) => {
+    const card = selecting() && e.target.closest?.(".clip-card");
+    if (!card) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if ("kept" in card.dataset) return toast("This clip is kept. Unmark it first to delete it.");
+    const list = choosable(), on = !selected.has(num(card)), a = list.findIndex((c) => num(c) === lastPicked), b = list.indexOf(card);
+    const range = e.shiftKey && a >= 0 ? list.slice(Math.min(a, b), Math.max(a, b) + 1) : [card];
+    for (const c of range) if (on) selected.add(num(c)); else selected.delete(num(c));
+    lastPicked = num(card);
+    sure(false);
+    sync();
+  }, true);
+  window.addEventListener("keydown", (e) => { if (e.key === "Escape" && selecting() && !open()) select(false); });
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest?.("[data-set-layout]");
+  if (b) setLayout(b.dataset.setLayout);
+});
+
+// Clips come, go and are redrawn by the live stream, and choosing a camera hides the others.
+new MutationObserver((list) => {
+  if (list.some((m) => m.type === "childList")) glide();
+  sync();
+}).observe(clips, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "style", "data-kept"] });
+note();
+sync();
+requestAnimationFrame(() => document.body.classList.add("ready")); // from now on cameras fade in when chosen

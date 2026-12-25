@@ -88,7 +88,7 @@ func TestSeen(t *testing.T) {
 	if l, _ := s.ClipsByDevice(ctx, People, "cam", Cursor{}, 10); len(l) != 1 || l[0].Seen.People != 2 || !People.Matches(l[0]) {
 		t.Errorf("people: %+v", l)
 	}
-	if ParseFilter("1; DROP TABLE clips") != Everything || Filter("x > 0 OR 1").where() != "1" {
+	if ParseFilter("1; DROP TABLE clips") != Everything || Filter("x > 0 OR 1").where() != Everything.where() {
 		t.Error("filters must come from the fixed list")
 	}
 	ts, err := s.Tracks(ctx, c.ID)

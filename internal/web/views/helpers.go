@@ -2,6 +2,7 @@ package views
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"clipvault/internal/health"
 	"clipvault/internal/recorder"
+	"clipvault/internal/schedule"
 	"clipvault/internal/store"
 )
 
@@ -27,7 +29,6 @@ type LibraryVM struct {
 	Totals    store.Totals
 	Devices   []store.Device
 	Sections  []Section
-	Retention time.Duration
 	Version   int64
 	Status    recorder.Status
 	Seen      store.Filter     // only clips with these in them
@@ -36,14 +37,18 @@ type LibraryVM struct {
 	Camera    string           // camera picked when the page loads
 	Problems  []health.Problem
 	Live      []recorder.LiveCamera
-	Limit     int64  // most bytes the clips may take up, 0 = no limit
-	User      string // who is signed in, "" when sign-in is off
+	Plan      schedule.Plan // when clips are deleted
+	Layout    string        // how the clips are laid out, one of Layouts
+	User      string        // who is signed in, "" when sign-in is off
 	Admin     bool
 }
 
 func filterName(f store.Filter) string {
-	if f == store.Everything {
-		return "Everything"
+	switch f {
+	case store.Everything:
+		return "All activity"
+	case store.Still:
+		return "No movement"
 	}
 	return strings.ToUpper(string(f[:1])) + string(f[1:])
 }
@@ -66,12 +71,78 @@ func keepAction(c store.Clip) string {
 
 func deleteAction(c store.Clip) string { return "@post('/clips/" + id(c.ID) + "/delete')" }
 
-func storageHint(retention time.Duration, limit int64) string {
-	if limit > 0 {
-		return "of " + HumanBytes(limit)
+func storageHint(p schedule.Plan) string {
+	switch {
+	case p.MaxBytes > 0:
+		return "of " + HumanBytes(p.MaxBytes)
+	case p.On:
+		return "kept for " + plural(p.Days, "day")
 	}
-	return "kept for " + retentionDays(retention)
+	return "kept until you delete them"
 }
+
+// Layout is a way to show the clips. The styles do the rest.
+type Layout struct{ Key, Name string }
+
+var Layouts = []Layout{{"large", "Large thumbnails"}, {"medium", "Medium thumbnails"}, {"small", "Small thumbnails"}, {"list", "List"}}
+
+// ScheduleVM is the page on which admins say when clips are deleted.
+type ScheduleVM struct {
+	User          store.User
+	Now           time.Time
+	Plan          schedule.Plan
+	Last          schedule.Run
+	Totals        store.Totals
+	Would, Kept   int // clips that are old enough now, and those of them that stay
+	WouldFree     int64
+	CantTell      string // why that isn't known
+	Done, Problem string
+	Sure          string // the size limit that has to be confirmed
+}
+
+// weekdays start on Monday.
+var weekdays = []time.Weekday{time.Monday, time.Tuesday, time.Wednesday, time.Thursday, time.Friday, time.Saturday, time.Sunday}
+
+func planTime(p schedule.Plan) string { return fmt.Sprintf("%02d:%02d", p.Minute/60, p.Minute%60) }
+
+func gigabytes(n int64) string {
+	if n == 0 {
+		return ""
+	}
+	return strconv.FormatFloat(math.Round(float64(n)/(1<<30)*100)/100, 'f', -1, 64)
+}
+
+func nextRun(vm ScheduleVM) string {
+	t := vm.Plan.Next(vm.Now)
+	if t.IsZero() {
+		return "Not scheduled"
+	}
+	return moment(t)
+}
+
+func lastRun(r schedule.Run) string {
+	if r.At.IsZero() {
+		return "None yet"
+	}
+	s := fmt.Sprintf("%s: %s deleted, %s freed", moment(r.At), plural(r.Deleted, "clip"), HumanBytes(r.Freed))
+	if r.Failed > 0 {
+		s += ". Some couldn't be deleted; the log says why."
+	}
+	return s
+}
+
+func oldEnough(vm ScheduleVM) string {
+	if vm.CantTell != "" {
+		return "Can't tell: " + vm.CantTell
+	}
+	s := plural(vm.Would, "clip") + ", " + HumanBytes(vm.WouldFree)
+	if vm.Kept > 0 {
+		s += ", and " + strconv.Itoa(vm.Kept) + " kept"
+	}
+	return s
+}
+
+func moment(t time.Time) string { return t.Format("Monday 2 January, 3:04 PM") }
 
 func filterAction(f store.Filter) string {
 	return "location.href = '/?seen=" + string(f) + "&cam=' + $device"
@@ -282,14 +353,6 @@ func Ago(t time.Time) string {
 }
 
 func iso(t time.Time) string { return t.Format(time.RFC3339) }
-
-func retentionDays(d time.Duration) string {
-	days := d.Hours() / 24
-	if days == float64(int(days)) {
-		return fmt.Sprintf("%d days", int(days))
-	}
-	return d.String()
-}
 
 func statusText(s recorder.Status) string {
 	switch s.State {

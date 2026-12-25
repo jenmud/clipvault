@@ -76,7 +76,7 @@ func TestNothingWithoutPassword(t *testing.T) {
 	if err := errors.Join(door.Add(ctx, "admin", "a long password", true), door.Add(ctx, "guest", "guest password", false)); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{"/", "/media/1", "/thumbs/1", "/faces/1", "/clips/1/tracks", "/clips/1/play", "/sse/live", "/devices/cam/more", "/nowhere", "//media/1", "/assets/../media/1", "/login/../media/1"} {
+	for _, p := range []string{"/", "/media/1", "/thumbs/1", "/faces/1", "/clips/1/tracks", "/clips/1/play", "/sse/live", "/schedule", "/devices/cam/more", "/nowhere", "//media/1", "/assets/../media/1", "/login/../media/1"} {
 		code, body, _ := do("GET", p, "", nil)
 		if code == 200 || strings.Contains(body, "secret") {
 			t.Errorf("%s is open: %d %.80s", p, code, body)
@@ -295,13 +295,19 @@ func TestUsersPage(t *testing.T) {
 	ann, bob := browser("ann", "ann's password"), browser("bob", "bob's password")
 
 	// Someone who isn't an admin only watches.
-	for _, p := range []string{"/users/add", "/users/remove", "/users/reset", "/clips/1/keep?on=1", "/clips/1/delete"} {
+	for _, p := range []string{"/users/add", "/users/remove", "/users/reset", "/clips/1/keep?on=1", "/clips/1/delete", "/clips/delete", "/schedule", "/schedule/run"} {
 		if code, _ := bob("POST", p, "name", "ann", "password", "taken over now"); code != 403 {
 			t.Errorf("bob may use %s: %d", p, code)
 		}
 	}
 	if _, body := bob("GET", "/users"); strings.Contains(body, "Add a user") || strings.Contains(body, ">ann<") {
 		t.Error("bob sees the other users")
+	}
+	if code, _ := bob("GET", "/schedule"); code != 403 {
+		t.Error("bob sees the schedule", code)
+	}
+	if _, body := bob("GET", "/"); strings.Contains(body, "btn-select") || strings.Contains(body, "/schedule") {
+		t.Error("bob is offered what only admins may do")
 	}
 	if _, body := bob("GET", "/clips/1/play"); !strings.Contains(body, "player-video") || strings.Contains(body, "btn-delete") || strings.Contains(body, "btn-keep") {
 		t.Error("bob's player")

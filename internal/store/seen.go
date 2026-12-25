@@ -18,6 +18,7 @@ import (
 type Seen struct {
 	State                            int // one of the below
 	People, Faces, Vehicles, Animals int
+	Still                            bool // searched, and nothing moves in it
 }
 
 const (
@@ -32,7 +33,13 @@ func (s Seen) Done() bool { return s.State == seenDone || s.State == seenAgain }
 // Waiting reports whether the clip is still to be searched, for the first time or again.
 func (s Seen) Waiting() bool { return s.State == seenNot || s.State == seenAgain }
 
-// Filter narrows the library to clips where something was found. The zero value shows everything.
+// still is the condition for clips in which nothing moves. Those that someone recorded by hand or
+// keeps don't count, nor do those a doorbell or a sound set off: there the picture isn't the point.
+// A clip that waits for a better search doesn't either, until that is done.
+const still = `(seen = 1 AND kept = 0 AND filename NOT GLOB '*_manual.*' AND filename NOT GLOB '*_sound.*' AND filename NOT GLOB '*_doorbell.*'
+	AND NOT EXISTS (SELECT 1 FROM tracks WHERE tracks.clip_id = clips.id))`
+
+// Filter narrows the library. The zero value shows everything but clips in which nothing moves.
 type Filter string
 
 const (
@@ -42,9 +49,11 @@ const (
 	Vehicles   Filter = "vehicles"
 	Animals    Filter = "animals"
 	Kept       Filter = "kept"
+	Still      Filter = "still"
+	All        Filter = "all" // really every clip; not for pages
 )
 
-var Filters = []Filter{Everything, People, Faces, Vehicles, Animals, Kept}
+var Filters = []Filter{Everything, People, Faces, Vehicles, Animals, Kept, Still}
 
 // ParseFilter returns Everything for anything it doesn't know. After a colon may come the numbers
 // of tracks picked by their picture, as in "people:12,15": then only their clips are shown.
@@ -98,9 +107,15 @@ func commas(ids []int64) string {
 
 // where is safe to put in a query: it only ever yields one of a few fixed column names and numbers.
 func (f Filter) where() string {
-	f = ParseFilter(string(f))
-	if f == Everything {
+	if f == All {
 		return "1"
+	}
+	f = ParseFilter(string(f))
+	switch f {
+	case Everything:
+		return "NOT " + still
+	case Still:
+		return still
 	}
 	w := string(f.Base()) + " > 0"
 	if p := f.Picks(); len(p) > 0 {
@@ -174,6 +189,10 @@ func (f Filter) Matches(c Clip) bool {
 		return c.Seen.Animals > 0
 	case Kept:
 		return c.Kept
+	case Still:
+		return c.Seen.Still
+	case Everything:
+		return !c.Seen.Still
 	}
 	return true
 }

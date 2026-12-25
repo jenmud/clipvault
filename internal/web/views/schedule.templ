@@ -1,0 +1,114 @@
+package views
+
+import "strconv"
+
+// Schedule is where admins say when clips are deleted.
+templ Schedule(vm ScheduleVM) {
+	<!DOCTYPE html>
+	<html lang="en">
+		<head>
+			@head("Schedule · ClipVault")
+		</head>
+		<body>
+			@TopBar("schedule", vm.User)
+			<main class="mx-auto max-w-2xl px-4 pb-24 pt-8 sm:pt-16">
+				<h1 class="headline">Schedule</h1>
+				<p class="mt-3 text-lg text-soft">When ClipVault deletes clips by itself. Clips you keep are never deleted.</p>
+				if vm.Done != "" {
+					<p role="status" class="notice notice-good mt-6">{ vm.Done }</p>
+				}
+				if vm.Problem != "" {
+					<p role="alert" class="notice notice-warn mt-6">{ vm.Problem }</p>
+				}
+				<form method="post" action="/schedule" class="mt-8 grid gap-5">
+					<section class="panel">
+						<label class="flex min-h-11 cursor-pointer items-center justify-between gap-4">
+							<span>
+								<span class="block text-lg font-semibold tracking-tight">Delete old clips</span>
+								<span class="block text-sm text-soft">On the days and at the time you choose</span>
+							</span>
+							<input id="on" type="checkbox" name="on" value="1" checked?={ vm.Plan.On } class="switch"/>
+						</label>
+						<div class="when-on">
+							<div class="grid gap-6 pt-6">
+								<div class="flex flex-wrap items-center justify-between gap-3">
+									<label for="days" class="font-medium">Older than</label>
+									<span class="flex items-center gap-2"><input id="days" name="days" type="number" inputmode="numeric" min="1" max="3650" required value={ strconv.Itoa(vm.Plan.Days) } class="input w-24 text-right"/> days</span>
+								</div>
+								<fieldset>
+									<legend class="font-medium">Days</legend>
+									<div class="mt-3 grid grid-cols-7 gap-1.5 sm:gap-2">
+										for _, d := range weekdays {
+											<label class="day">
+												<input type="checkbox" name="day" value={ strconv.Itoa(int(d)) } checked?={ vm.Plan.Weekdays[d] } class="sr-only" aria-label={ d.String() }/>
+												<span aria-hidden="true">{ d.String()[:3] }</span>
+											</label>
+										}
+									</div>
+								</fieldset>
+								<div class="flex flex-wrap items-center justify-between gap-3">
+									<label for="time" class="font-medium">Time</label>
+									<input id="time" name="time" type="time" required value={ planTime(vm.Plan) } class="input"/>
+								</div>
+							</div>
+						</div>
+					</section>
+					<section class="panel">
+						<label class="flex min-h-11 cursor-pointer items-center justify-between gap-4">
+							<span>
+								<span class="block text-lg font-semibold tracking-tight">Limit the size</span>
+								<span class="block text-sm text-soft">Deletes the oldest clips whenever they take up more. Now: { HumanBytes(vm.Totals.Bytes) }</span>
+							</span>
+							<input id="limit" type="checkbox" name="limit" value="1" checked?={ vm.Plan.MaxBytes > 0 } class="switch"/>
+						</label>
+						<div class="when-on">
+							<div class="flex flex-wrap items-center justify-between gap-3 pt-6">
+								<label for="max" class="font-medium">At most</label>
+								<span class="flex items-center gap-2"><input id="max" name="max" type="number" inputmode="decimal" min="0.1" step="any" value={ gigabytes(vm.Plan.MaxBytes) } class="input w-28 text-right"/> GB</span>
+							</div>
+						</div>
+					</section>
+					if vm.Sure != "" {
+						<div role="alert" class="notice notice-warn">
+							<p class="font-semibold">This deletes clips straight away</p>
+							<p class="mt-0.5 text-fg/75">Your clips take up { HumanBytes(vm.Totals.Bytes) }. To get down to { HumanBytes(vm.Plan.MaxBytes) }, about { HumanBytes(vm.Totals.Bytes - vm.Plan.MaxBytes) } of the oldest are deleted for good. Nothing has been saved yet.</p>
+						</div>
+						<input type="hidden" name="sure" value={ vm.Sure }/>
+						<div class="flex flex-wrap gap-3">
+							<button type="submit" class="danger-btn">Save and delete</button>
+							<a href="/schedule" class="pill-btn">Cancel</a>
+						</div>
+					} else {
+						<div><button type="submit" class="form-btn">Save</button></div>
+					}
+				</form>
+				if vm.Sure == "" && vm.Problem == "" {
+					<section class="mt-12">
+						<h2 class="text-2xl font-semibold tracking-tight">Clean-ups</h2>
+						<dl class="panel mt-4 grid gap-4">
+							@fact("Next", nextRun(vm))
+							@fact("Last", lastRun(vm.Last))
+							@fact("Old enough now", oldEnough(vm))
+						</dl>
+						if vm.Would > 0 && vm.CantTell == "" {
+							<details class="mt-4">
+								<summary class="pill-btn w-fit cursor-pointer list-none">Clean up now</summary>
+								<form method="post" action="/schedule/run" class="mt-4">
+									<p class="text-sm text-soft">This can't be undone. Clips older than { plural(vm.Plan.Days, "day") } are deleted, except those you keep.</p>
+									<button type="submit" class="danger-btn mt-3">Delete { plural(vm.Would, "clip") }</button>
+								</form>
+							</details>
+						}
+					</section>
+				}
+			</main>
+		</body>
+	</html>
+}
+
+templ fact(name, value string) {
+	<div class="flex flex-wrap justify-between gap-x-6 gap-y-0.5">
+		<dt class="font-medium">{ name }</dt>
+		<dd class="text-soft">{ value }</dd>
+	</div>
+}

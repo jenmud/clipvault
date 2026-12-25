@@ -101,6 +101,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /sightings/{id}", s.picture(s.store.Picture))
 	mux.HandleFunc("POST /clips/{id}/keep", s.admin(s.keep))
 	mux.HandleFunc("POST /clips/{id}/delete", s.admin(s.remove))
+	mux.HandleFunc("POST /clips/delete", s.admin(s.removePicked))
+	mux.HandleFunc("GET /schedule", s.admin(s.schedulePage))
+	mux.HandleFunc("POST /schedule", s.admin(s.saveSchedule))
+	mux.HandleFunc("POST /schedule/run", s.admin(s.cleanNow))
 	mux.HandleFunc("POST /live/{camera}/start", s.liveCall(s.liveStart))
 	mux.HandleFunc("POST /live/{camera}/extend", s.liveCall(s.liveExtend))
 	mux.HandleFunc("POST /live/{camera}/stop", s.liveCall(s.liveStop))
@@ -126,6 +130,7 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	vm.Layout = layoutOf(r)
 	vm.Camera = "all"
 	for _, d := range vm.Devices {
 		if d.Slug() == q.Get("cam") {
@@ -170,15 +175,17 @@ func (s *Server) devices(ctx context.Context, f store.Filter) ([]store.Device, e
 const maxSightings = 120
 
 func (s *Server) library(ctx context.Context, f store.Filter) (views.LibraryVM, error) {
-	vm := views.LibraryVM{Seen: f, Vision: s.cfg.Vision, Limit: s.cfg.MaxBytes, User: s.user(ctx).Name, Admin: s.user(ctx).Admin}
+	vm := views.LibraryVM{Seen: f, Vision: s.cfg.Vision, User: s.user(ctx).Name, Admin: s.user(ctx).Admin}
 	var err error
+	if vm.Plan, err = s.plan(ctx); err != nil {
+		return vm, err
+	}
 	if vm.Totals, err = s.store.Totals(ctx); err != nil {
 		return vm, err
 	}
 	if vm.Devices, err = s.devices(ctx, f); err != nil {
 		return vm, err
 	}
-	vm.Retention = s.cfg.Retention
 	if vm.Sightings, err = s.store.Sightings(ctx, f, maxSightings); err != nil {
 		return vm, err
 	}
@@ -272,7 +279,7 @@ func (s *Server) pushRefresh(ctx context.Context, sse *datastar.ServerSentEventG
 	if err := sse.PatchElementTempl(views.Sightings(f, vm.Sightings, len(vm.Sections) > 0)); err != nil {
 		return err
 	}
-	return s.pushChrome(ctx, sse, vm.Totals, vm.Devices)
+	return s.pushChrome(ctx, sse, f, vm.Totals, vm.Devices)
 }
 
 func (s *Server) pushSightings(ctx context.Context, sse *datastar.ServerSentEventGenerator, f store.Filter) error {
@@ -283,8 +290,15 @@ func (s *Server) pushSightings(ctx context.Context, sse *datastar.ServerSentEven
 	return sse.PatchElementTempl(views.Sightings(f, list, true))
 }
 
-func (s *Server) pushChrome(ctx context.Context, sse *datastar.ServerSentEventGenerator, t store.Totals, devs []store.Device) error {
-	if err := sse.PatchElementTempl(views.Stats(t, s.cfg.Retention, s.cfg.MaxBytes)); err != nil {
+func (s *Server) pushChrome(ctx context.Context, sse *datastar.ServerSentEventGenerator, f store.Filter, t store.Totals, devs []store.Device) error {
+	p, err := s.plan(ctx)
+	if err != nil {
+		return err
+	}
+	if err := sse.PatchElementTempl(views.Stats(t, p)); err != nil {
+		return err
+	}
+	if err := sse.PatchElementTempl(views.StillNote(f, t.Still)); err != nil {
 		return err
 	}
 	if err := sse.PatchElementTempl(views.StatusPill(s.status(), len(s.wrong()) > 0)); err != nil {
@@ -342,7 +356,7 @@ func (s *Server) pushAdded(ctx context.Context, sse *datastar.ServerSentEventGen
 	if err != nil {
 		return err
 	}
-	if err := s.pushChrome(ctx, sse, t, devs); err != nil {
+	if err := s.pushChrome(ctx, sse, f, t, devs); err != nil {
 		return err
 	}
 	if lastDevice != "" {
@@ -386,12 +400,12 @@ func (s *Server) pushRemoved(ctx context.Context, sse *datastar.ServerSentEventG
 	if err != nil {
 		return err
 	}
-	return s.pushChrome(ctx, sse, t, devs)
+	return s.pushChrome(ctx, sse, f, t, devs)
 }
 
 // pushUpdated shows what was found in clips that have just been analysed.
 func (s *Server) pushUpdated(ctx context.Context, sse *datastar.ServerSentEventGenerator, f store.Filter, ids []int64) error {
-	if f != store.Everything && f != store.Kept {
+	if f != store.Everything && f != store.Kept && f != store.Still {
 		if devs, err := s.devices(ctx, f); err != nil {
 			return err
 		} else if len(devs) > 0 {
@@ -409,6 +423,11 @@ func (s *Server) pushUpdated(ctx context.Context, sse *datastar.ServerSentEventG
 			return err
 		}
 		if !f.Matches(c) {
+			if f == store.Everything || f == store.Still { // it turned out to belong on the other page
+				if err := s.pushRemoved(ctx, sse, f, []int64{id}); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		if f == store.Everything {
@@ -463,7 +482,7 @@ func (s *Server) pushKept(ctx context.Context, sse *datastar.ServerSentEventGene
 		if err != nil {
 			continue
 		}
-		if f == store.Kept && !c.Kept {
+		if len(f.Picks()) == 0 && !f.Matches(c) {
 			if err := s.pushRemoved(ctx, sse, f, []int64{id}); err != nil {
 				return err
 			}

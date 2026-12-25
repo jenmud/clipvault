@@ -22,6 +22,7 @@ import (
 	"clipvault/internal/library"
 	"clipvault/internal/purge"
 	"clipvault/internal/recorder"
+	"clipvault/internal/schedule"
 	"clipvault/internal/store"
 	"clipvault/internal/web/views"
 )
@@ -36,22 +37,33 @@ type keeper struct {
 	started time.Time
 	log     *slog.Logger
 
-	mu   sync.Mutex
-	over int64 // bytes above the limit that can't be freed
-	fail error
+	mu     sync.Mutex
+	over   int64 // bytes above the limit that can't be freed
+	fail   error
+	missed error // why the scheduled clean-up didn't happen
 }
 
-// limit keeps the clips within CLIPVAULT_MAX_SIZE.
+// plan is what the Schedule page was set to, or the settings until then.
+func (k *keeper) plan(ctx context.Context) (schedule.Plan, error) {
+	return schedule.Load(ctx, k.db, schedule.Default(k.cfg.Retention, k.cfg.MaxBytes))
+}
+
+// limit keeps the clips within the size limit.
 func (k *keeper) limit(ctx context.Context, wake <-chan struct{}) {
-	if k.cfg.MaxBytes == 0 {
-		return
-	}
 	for {
-		if k.cfg.InDatabase || k.dir.Check() == nil {
-			_, over, err := k.purger.Shrink(ctx, k.cfg.MaxBytes)
-			if err != nil && ctx.Err() == nil {
-				k.log.Warn("making room", "err", err)
+		p, err := k.plan(ctx)
+		var over int64
+		if err == nil && p.MaxBytes > 0 {
+			if !k.cfg.InDatabase && k.dir.Check() != nil {
+				err = errAway
+			} else {
+				_, over, err = k.purger.Shrink(ctx, p.MaxBytes)
 			}
+		}
+		if err != nil && err != errAway && ctx.Err() == nil {
+			k.log.Warn("making room", "err", err)
+		}
+		if err != errAway { // that is reported already
 			k.mu.Lock()
 			k.over, k.fail = over, err
 			k.mu.Unlock()
@@ -65,12 +77,45 @@ func (k *keeper) limit(ctx context.Context, wake <-chan struct{}) {
 	}
 }
 
-func (k *keeper) storage(context.Context) (out []health.Problem) {
+var errAway = errors.New("the recordings can't be reached")
+
+// clean deletes old clips at the times set on the Schedule page. A time that passed while
+// ClipVault wasn't running is made up for.
+func (k *keeper) clean(ctx context.Context) {
+	for {
+		wait := 30 * time.Second
+		p, err := k.plan(ctx)
+		if err == nil {
+			var last schedule.Run
+			if last, err = schedule.Last(ctx, k.db); err == nil && p.Due(time.Now(), last.At) {
+				_, err = p.Clean(ctx, k.db, k.purger)
+			}
+		}
+		if err != nil && ctx.Err() == nil {
+			k.log.Warn("scheduled clean-up", "err", err)
+			wait = 10 * time.Minute
+		}
+		k.mu.Lock()
+		k.missed = err
+		k.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+	}
+}
+
+func (k *keeper) storage(ctx context.Context) (out []health.Problem) {
 	clips := k.cfg.RecordingsDir
 	if k.cfg.InDatabase {
 		clips = k.cfg.DataDir
 	} else if err := k.dir.Check(); err != nil {
 		return []health.Problem{{Key: "folder", Title: "Can't reach the recordings", Text: sentence(err.Error()) + " Nothing is being recorded.", Grace: time.Minute}}
+	}
+	p, err := k.plan(ctx)
+	if err != nil {
+		k.log.Warn("reading the schedule", "err", err)
 	}
 	for _, d := range []struct {
 		key, name, path string
@@ -81,8 +126,8 @@ func (k *keeper) storage(context.Context) (out []health.Problem) {
 		}
 		if free, err := library.Free(d.path); err == nil && free < d.min {
 			text := fmt.Sprintf("%s left on the disk that holds the %s.", views.HumanBytes(free), d.name)
-			if d.key == "disk" && k.cfg.MaxBytes == 0 {
-				text += " Set CLIPVAULT_MAX_SIZE to have the oldest clips deleted automatically."
+			if d.key == "disk" && p.MaxBytes == 0 {
+				text += " Set a size limit on the Schedule page to have the oldest clips deleted automatically."
 			}
 			out = append(out, health.Problem{Key: d.key, Title: "The disk is nearly full", Text: text, Grace: 2 * time.Minute})
 		}
@@ -93,7 +138,10 @@ func (k *keeper) storage(context.Context) (out []health.Problem) {
 		out = append(out, health.Problem{Key: "shrink", Title: "Can't delete old clips", Text: sentence(k.fail.Error()), Grace: 10 * time.Minute})
 	} else if k.over > 0 {
 		out = append(out, health.Problem{Key: "limit", Title: "Clips are over the size limit",
-			Text: fmt.Sprintf("They take up more than %s, and what is left is marked to be kept or too new to delete.", views.HumanBytes(k.cfg.MaxBytes)), Grace: 10 * time.Minute})
+			Text: fmt.Sprintf("They take up more than %s, and what is left is marked to be kept or too new to delete.", views.HumanBytes(p.MaxBytes)), Grace: 10 * time.Minute})
+	}
+	if k.missed != nil {
+		out = append(out, health.Problem{Key: "clean-up", Title: "The scheduled clean-up didn't happen", Text: sentence(k.missed.Error()) + " It is tried again every 10 minutes.", Grace: 15 * time.Minute})
 	}
 	return out
 }
@@ -122,7 +170,7 @@ func (k *keeper) cameras(ctx context.Context) (out []health.Problem) {
 	}
 	// Google doesn't say when a camera goes offline. Hearing nothing for days is the clue.
 	latest := map[string]time.Time{}
-	devs, err := k.db.Devices(ctx, store.Everything)
+	devs, err := k.db.Devices(ctx, store.All)
 	if err != nil {
 		return out
 	}

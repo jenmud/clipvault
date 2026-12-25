@@ -86,6 +86,7 @@ CLOUDFLARE_TUNNEL_TOKEN=
 # CLIPVAULT_LISTEN=8090
 
 # --- Storage and health ---------------------------------------------------
+# Oldest clips go above this size, until the Schedule page is saved: then that decides
 CLIPVAULT_MAX_SIZE=0
 CLIPVAULT_MIN_FREE=5GB
 CLIPVAULT_QUIET_ALERT=48h

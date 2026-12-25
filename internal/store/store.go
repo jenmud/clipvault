@@ -114,13 +114,13 @@ func Open(path string) (*Store, error) {
 
 func (s *Store) Close() error { return s.db.Close() }
 
-const clipCols = `id, path, device, filename, size, recorded_at, duration_ms, mod_time, thumb, seen, people, faces, vehicles, animals, kept, blob`
+const clipCols = `id, path, device, filename, size, recorded_at, duration_ms, mod_time, thumb, seen, people, faces, vehicles, animals, kept, blob, ` + still
 
 func scanClip(r interface{ Scan(...any) error }) (Clip, error) {
 	var c Clip
 	var rec, dur, mod int64
 	err := r.Scan(&c.ID, &c.Path, &c.Device, &c.Filename, &c.Size, &rec, &dur, &mod, &c.Thumb,
-		&c.Seen.State, &c.Seen.People, &c.Seen.Faces, &c.Seen.Vehicles, &c.Seen.Animals, &c.Kept, &c.Blob)
+		&c.Seen.State, &c.Seen.People, &c.Seen.Faces, &c.Seen.Vehicles, &c.Seen.Animals, &c.Kept, &c.Blob, &c.Seen.Still)
 	c.RecordedAt = time.UnixMilli(rec)
 	c.Duration = time.Duration(dur) * time.Millisecond
 	c.ModTime = time.UnixMilli(mod)
@@ -255,7 +255,7 @@ func (s *Store) Devices(ctx context.Context, f Filter) ([]Device, error) {
 
 // DeviceBySlug maps a URL slug back to the raw device key.
 func (s *Store) DeviceBySlug(ctx context.Context, slug string) (Device, error) {
-	devs, err := s.Devices(ctx, Everything)
+	devs, err := s.Devices(ctx, All)
 	if err != nil {
 		return Device{}, err
 	}
@@ -317,6 +317,7 @@ type Totals struct {
 	Bytes   int64
 	Devices int
 	Today   int
+	Still   int // clips in which nothing moves
 }
 
 func (s *Store) Totals(ctx context.Context) (Totals, error) {
@@ -325,8 +326,9 @@ func (s *Store) Totals(ctx context.Context) (Totals, error) {
 	midnight := time.Date(y, m, d, 0, 0, 0, 0, time.Local).UnixMilli()
 	err := s.db.QueryRowContext(ctx, `
 		SELECT COUNT(*), COALESCE(SUM(size),0), COUNT(DISTINCT device),
-		       COALESCE(SUM(CASE WHEN recorded_at >= ? THEN 1 ELSE 0 END),0)
-		FROM clips`, midnight).Scan(&t.Clips, &t.Bytes, &t.Devices, &t.Today)
+		       COALESCE(SUM(CASE WHEN recorded_at >= ? THEN 1 ELSE 0 END),0),
+		       COALESCE(SUM(`+still+`),0)
+		FROM clips`, midnight).Scan(&t.Clips, &t.Bytes, &t.Devices, &t.Today, &t.Still)
 	return t, err
 }
 

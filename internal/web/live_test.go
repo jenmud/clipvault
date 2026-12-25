@@ -86,10 +86,10 @@ func TestLive(t *testing.T) {
 	if _, body := do(s, ctx, "GET", "/", ""); !strings.Contains(body, `data-live="front_door" data-name="Front &lt;Door&gt;"`) || strings.Contains(body, `data-live="yard"`) {
 		t.Error("buttons")
 	}
-	if _, body := do(s, ctx, "GET", "/", ""); strings.Count(body, "No clips from this camera yet") != 2 || !strings.Contains(body, `id="dev-yard"`) {
+	if _, body := do(s, ctx, "GET", "/", ""); strings.Count(body, "No activity from this camera yet") != 2 || !strings.Contains(body, `id="dev-yard"`) {
 		t.Error("cameras without clips aren't listed")
 	}
-	if _, body := do(s, ctx, "GET", "/?seen=people", ""); strings.Contains(body, "No clips from this camera yet") {
+	if _, body := do(s, ctx, "GET", "/?seen=people", ""); strings.Contains(body, "No activity from this camera yet") {
 		t.Error("empty cameras in a filtered view")
 	}
 	if code, _ := do(s, ctx, "POST", "/live/front_door/start", `{"offer":"o"}`, "Sec-Fetch-Site", "cross-site"); code != 403 {
