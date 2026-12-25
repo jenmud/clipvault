@@ -67,7 +67,7 @@ store → events.Broker → web (SSE to browsers), vision.Worker, size limit
 - **`nn` has two code paths**: AVX2 assembly (`fast_amd64.s`), used when `fast` is true, and plain Go for other processors. `fast_other.go` only holds stubs. Keep the results of both the same.
 
 - **Clips without movement are hidden** by the default filter, `store.Everything`. Use `store.All` when every clip counts, as for camera health.
-- **Clip layouts** are only styles: `ClipCard` is the same in each, and `data-layout` on `#clips` (from a cookie) picks one in `web/input.css`. Colours are variables there, light and dark (`data-theme` on `<html>`, from a cookie, light by default); don't use fixed greys in views.
+- **Clip layouts** are only styles: `ClipCard` is the same in each, and `data-layout` on `#clips` (from a cookie) picks one in `web/input.css`. Colours are variables there, light and dark (`data-theme` on `<html>`, from a cookie, dark by default); don't use fixed greys in views.
 
 ## Conventions
 

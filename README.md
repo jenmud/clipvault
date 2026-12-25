@@ -6,7 +6,7 @@ Records Google Nest cameras when they see something, and shows the clips on a we
 - **Finds people, faces, vehicles and animals** in each clip, on your own machine
 - Clips by camera, newest first, updating live; full-screen player; **live view** with sound
 - **Keep** clips so nothing deletes them; a **schedule** and a size limit for the rest
-- Large, medium or small thumbnails, or a list; light, or dark at the press of a button
+- Large, medium or small thumbnails, or a list; dark, or light at the press of a button
 - **Users and passwords** for everything, videos included
 - **Alerts** when Google signs it out, a camera goes quiet, the drive is unplugged or the disk is full
 

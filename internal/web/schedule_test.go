@@ -230,7 +230,7 @@ func TestLayoutIsRemembered(t *testing.T) {
 
 func TestTheme(t *testing.T) {
 	x := newSite(t)
-	for cookie, want := range map[string]string{"": "light", "theme=dark": "dark", "theme=light": "light", "theme=x": "light"} {
+	for cookie, want := range map[string]string{"": "dark", "theme=dark": "dark", "theme=light": "light", "theme=x": "dark"} {
 		for _, page := range []string{"/", "/schedule"} {
 			r := httptest.NewRequest("GET", page, nil)
 			r.Header.Set("Cookie", cookie)

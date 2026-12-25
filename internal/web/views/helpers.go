@@ -20,16 +20,16 @@ var AssetVersion string
 
 type themeKey struct{}
 
-// WithTheme makes the pages dark or light.
-func WithTheme(ctx context.Context, dark bool) context.Context {
-	return context.WithValue(ctx, themeKey{}, dark)
+// WithTheme makes the pages light instead of dark, which is the default.
+func WithTheme(ctx context.Context, light bool) context.Context {
+	return context.WithValue(ctx, themeKey{}, light)
 }
 
 func theme(ctx context.Context) string {
-	if dark, _ := ctx.Value(themeKey{}).(bool); dark {
-		return "dark"
+	if light, _ := ctx.Value(themeKey{}).(bool); light {
+		return "light"
 	}
-	return "light"
+	return "dark"
 }
 
 func asset(path string) string { return "/assets/" + path + "?v=" + AssetVersion }

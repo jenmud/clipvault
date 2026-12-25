@@ -15,7 +15,7 @@
   --font-sans: "Inter Packed", system-ui, sans-serif;
   --ease-smooth: cubic-bezier(.22, .8, .2, 1);
 }
-/* Light, or dark for those who switch to it. */
+/* Light, for those who switch to it, and dark, the default. */
 @theme inline {
   --color-page: var(--page);
   --color-card: var(--card);
