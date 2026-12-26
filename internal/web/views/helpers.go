@@ -240,6 +240,8 @@ func found(c Card) (out []Tag) {
 	if len(c.Spots) == 0 {
 		if t == "sound" {
 			out = append(out, Tag{Text: capital(t)})
+		} else if t == "person" { // they left before the clip began
+			out = append(out, Tag{Text: "Google: person"})
 		} else if t != "manual" && t != "doorbell" {
 			out = append(out, Tag{Text: "No movement"})
 		}

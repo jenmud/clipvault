@@ -75,7 +75,7 @@ After each clip is saved, ClipVault searches it in the background. The page list
 
 - It finds faces but does **not** recognise anyone.
 - *People*, *Faces*, *Vehicles* and *Animals* show a picture of each one found. Pick one or more to see only those videos. The same person can appear several times.
-- Clips in which nothing moves are hidden, not deleted: find them under *No movement*. Clips you keep, recorded by hand, or set off by a doorbell or a sound always show.
+- Clips in which nothing moves are hidden, not deleted: find them under *No movement*. Clips you keep, recorded by hand, or set off by a doorbell, a sound or a person always show. *Google: person* means that Google saw someone, but they had left before the recording began.
 - Parked vehicles are ignored; only moving ones count.
 - Small, distant or dark figures are missed, and mistakes happen. Not a reliable alarm.
 - Fast with AVX2 (Intel and AMD since about 2015). Without it, including on a Raspberry Pi, set `CLIPVAULT_VISION=off`.

@@ -112,14 +112,15 @@ func TestStillClipsAreHidden(t *testing.T) {
 		}
 	}
 	x.clip("new_motion.mp4", 0) // 1: not searched yet
-	seen(x.clip("still_person.mp4", 0), vision.Result{})
+	seen(x.clip("still_motion.mp4", 0), vision.Result{})
 	seen(x.clip("moving_motion.mp4", 0), vision.Result{Tracks: []vision.Track{{Kind: "motion", Label: "movement", Points: []vision.Point{{1, .1, .1, .2, .2}}}}})
 	seen(x.clip("test_manual.mp4", 0), vision.Result{})
+	seen(x.clip("gone_person.mp4", 0), vision.Result{}) // 5: Google saw someone, who left before the clip began
 	shows := func(page, want string) {
 		t.Helper()
 		_, body := x.do("GET", page, "", "")
 		got := ""
-		for _, id := range []string{"1", "2", "3", "4"} {
+		for _, id := range []string{"1", "2", "3", "4", "5"} {
 			if strings.Contains(body, `id="clip-`+id+`"`) {
 				got += id
 			}
@@ -128,7 +129,10 @@ func TestStillClipsAreHidden(t *testing.T) {
 			t.Errorf("%s shows %q, want %q", page, got, want)
 		}
 	}
-	shows("/", "134")
+	shows("/", "1345")
+	if _, body := x.do("GET", "/", "", ""); !strings.Contains(body, "Google: person") {
+		t.Error("the clip doesn't say what Google saw")
+	}
 	shows("/?seen=still", "2")
 	if _, body := x.do("GET", "/", "", ""); !strings.Contains(body, "1 clip without movement hidden") {
 		t.Error("the page doesn't say that it hides something")
@@ -149,7 +153,7 @@ func TestStillClipsAreHidden(t *testing.T) {
 	if err := x.st.SetKept(ctx, 2, true); err != nil {
 		t.Fatal(err)
 	}
-	shows("/", "234")
+	shows("/", "2345")
 	if out := push(store.Still, x.s.pushKept, 2); !strings.Contains(out, "mode remove") {
 		t.Errorf("a kept clip isn't hidden: %.400s", out)
 	}
