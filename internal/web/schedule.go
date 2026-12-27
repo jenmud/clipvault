@@ -47,13 +47,13 @@ func (s *Server) schedulePage(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	done := map[string]string{"saved": "Schedule saved.", "ran": "Clean-up finished."}[r.URL.Query().Get("done")]
+	done := map[string]string{"saved": "Schedule saved.", "ran": "Clean-up finished.", "google": "Saved. ClipVault now checks Google this often."}[r.URL.Query().Get("done")]
 	s.showSchedule(w, r, http.StatusOK, views.ScheduleVM{Plan: p, Done: done})
 }
 
 func (s *Server) showSchedule(w http.ResponseWriter, r *http.Request, code int, vm views.ScheduleVM) {
 	ctx := r.Context()
-	vm.User, vm.Now = s.user(ctx), time.Now()
+	vm.User, vm.Now, vm.Google = s.user(ctx), time.Now(), s.google(ctx)
 	var err1, err2 error
 	vm.Totals, err1 = s.store.Totals(ctx)
 	vm.Last, err2 = schedule.Last(ctx, s.store)

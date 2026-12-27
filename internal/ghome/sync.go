@@ -9,12 +9,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
 
 const (
-	every    = 2 * time.Minute
 	settled  = time.Minute         // an event that ended this recently may still grow
 	lookBack = 24 * time.Hour      // at least this far, for clips that Google has late
 	farthest = 30 * 24 * time.Hour // after being off for long
@@ -24,7 +26,26 @@ const (
 
 	accountKey = "google_account"
 	doneKey    = "google_clips"
+	everyKey   = "google_every" // minutes
 )
+
+// Intervals are the choices for how many minutes there are between looks. Google forgets clips after
+// a few hours without a subscription, so there is nothing longer.
+var Intervals = []int{1, 2, 5, 10, 15, 30, 60}
+
+const usual = 2
+
+// Interval is how many minutes there are between looks for new clips.
+func Interval(ctx context.Context, s Settings) (int, error) {
+	v, err := s.Setting(ctx, everyKey)
+	if err != nil {
+		return usual, err
+	}
+	if n, err := strconv.Atoi(v); err == nil && slices.Contains(Intervals, n) {
+		return n, nil
+	}
+	return usual, nil
+}
 
 // Settings is where the sign-in and the list of clips that were fetched are kept.
 type Settings interface {
@@ -60,15 +81,87 @@ type Sync struct {
 	Folder   func(camera string) string
 	Check    func() error // whether Root can be written to; may be nil
 	Saved    func()       // after new clips; may be nil
+	Changed  func()       // when State has changed; may be nil
 	Log      *slog.Logger
 	New      func(Account) *Client
 
 	client *Client
 	failed map[string]int
 	reach  map[string]reach
+	byHand bool // this round was asked for
 
 	mu      sync.Mutex
 	problem string
+	asked   bool          // someone wants a round now
+	wake    chan struct{} // ends the wait for the next one
+	result  string        // of the last round that was asked for, until the next one
+	bad     bool          // ... and it failed
+}
+
+// State is what the page shows about fetching.
+type State struct {
+	On     bool // there is a sign-in
+	Busy   bool // a round was asked for and isn't over
+	Every  int  // minutes between looks
+	Result string
+	Bad    bool
+}
+
+var errAway = errors.New("the recordings folder can't be reached")
+
+func (s *Sync) State(ctx context.Context) State {
+	a, err := Load(ctx, s.Settings)
+	every, _ := Interval(ctx, s.Settings)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return State{On: err == nil && a.Token != "", Every: every, Busy: s.asked, Result: s.result, Bad: s.bad}
+}
+
+// Fetch has Run look for new clips now, or right after the round it is busy with.
+func (s *Sync) Fetch() {
+	s.mu.Lock()
+	if s.asked {
+		s.mu.Unlock()
+		return
+	}
+	s.asked, s.result, s.bad = true, "", false
+	select {
+	case s.waker() <- struct{}{}:
+	default:
+	}
+	s.mu.Unlock()
+	s.changed()
+}
+
+// SetInterval changes how often Run looks, starting with a look now.
+func (s *Sync) SetInterval(ctx context.Context, minutes int) error {
+	if !slices.Contains(Intervals, minutes) {
+		return errors.New("that isn't one of the choices")
+	}
+	if err := s.Settings.SetSetting(ctx, everyKey, strconv.Itoa(minutes)); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	select {
+	case s.waker() <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+// waker returns the channel that Run waits on. The caller holds s.mu.
+func (s *Sync) waker() chan struct{} {
+	if s.wake == nil {
+		s.wake = make(chan struct{}, 1)
+	}
+	return s.wake
+}
+
+func (s *Sync) changed() {
+	if s.Changed != nil {
+		s.Changed()
+	}
 }
 
 // reach is how far back Google answers for a camera. That may change, so look again now and then.
@@ -91,60 +184,111 @@ func (s *Sync) Problem() string {
 }
 
 func (s *Sync) Run(ctx context.Context) {
+	s.mu.Lock()
+	wake := s.waker()
+	s.mu.Unlock()
 	for {
-		wait := every
-		err := s.Once(ctx)
+		s.mu.Lock()
+		s.byHand = s.asked
+		select {
+		case <-wake: // this is the round it asks for
+		default:
+		}
+		s.mu.Unlock()
+		added, err := s.round(ctx)
 		if ctx.Err() != nil {
 			return
 		}
 		s.mu.Lock()
+		news := s.byHand || s.result != ""
+		if s.byHand {
+			s.asked = false
+			s.result, s.bad = said(added, err), err != nil
+		} else {
+			s.result, s.bad = "", false
+		}
+		if errors.Is(err, errAway) {
+			err = nil // it is reported already
+		}
 		s.problem = ""
 		if err != nil {
 			s.problem = err.Error()
 		}
 		s.mu.Unlock()
+		if news {
+			s.changed()
+		}
+		every, _ := Interval(ctx, s.Settings) // read last: it may have been changed meanwhile
+		wait := time.Duration(every) * time.Minute
 		if err != nil {
 			s.Log.Warn("Google's clips", "err", err)
-			wait = 10 * time.Minute // don't knock on Google's door all day
+			wait = max(wait, 10*time.Minute) // don't knock on Google's door all day
 		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(wait):
+		case <-wake:
 		}
 	}
 }
 
+// said puts the outcome of a round in words.
+func said(added int, err error) string {
+	found := fmt.Sprintf("Fetched %d new clips from Google.", added)
+	switch {
+	case added == 1:
+		found = "Fetched 1 new clip from Google."
+	case added == 0:
+		found = "Google has no new clips. One shows up here about a minute after it ends."
+	}
+	if err == nil {
+		return found
+	}
+	why, _, _ := strings.Cut(err.Error(), "\n") // one for each camera
+	why = "Fetching from Google failed: " + strings.TrimSuffix(why, ".") + "."
+	if added > 0 {
+		return found + " " + why
+	}
+	return why
+}
+
 // Once fetches what is new.
 func (s *Sync) Once(ctx context.Context) error {
+	_, err := s.round(ctx)
+	if errors.Is(err, errAway) {
+		return nil // it is reported already
+	}
+	return err
+}
+
+func (s *Sync) round(ctx context.Context) (added int, err error) {
 	a, err := Load(ctx, s.Settings)
 	if err != nil || a.Token == "" {
-		return err
+		return 0, err
 	}
-	if s.Check != nil {
-		if s.Check() != nil {
-			return nil // the drive is away, which is reported already
-		}
+	if s.Check != nil && s.Check() != nil {
+		return 0, errAway
 	}
 	if s.client == nil || s.client.Account != a {
 		s.client, s.failed, s.reach = s.New(a), map[string]int{}, map[string]reach{}
 	}
 	cams, err := s.client.Cameras(ctx)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if len(cams) == 0 {
-		return errors.New("this Google account sees no Nest cameras: is it a member of your home in Google Home?")
+		return 0, errors.New("this Google account sees no Nest cameras: is it a member of your home in Google Home?")
 	}
 
 	d := done{}
 	v, err := s.Settings.Setting(ctx, doneKey)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if v != "" {
 		if err := json.Unmarshal([]byte(v), &d); err != nil {
-			return err
+			return 0, err
 		}
 	}
 	if d.Clips == nil {
@@ -159,7 +303,6 @@ func (s *Sync) Once(ctx context.Context) error {
 		from = t
 	}
 
-	added := 0
 	var errs []error
 	for _, cam := range cams {
 		n, err := s.camera(ctx, cam, from, now, &d)
@@ -172,10 +315,10 @@ func (s *Sync) Once(ctx context.Context) error {
 		s.Saved()
 	}
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return added, ctx.Err()
 	}
 	if len(errs) > 0 {
-		return errors.Join(errs...)
+		return added, errors.Join(errs...)
 	}
 	d.Checked = now
 	for id, starts := range d.Clips { // forget those that won't be listed again
@@ -187,7 +330,7 @@ func (s *Sync) Once(ctx context.Context) error {
 		}
 		d.Clips[id] = keep
 	}
-	return s.remember(ctx, d)
+	return added, s.remember(ctx, d)
 }
 
 func (s *Sync) remember(ctx context.Context, d done) error {
@@ -267,7 +410,10 @@ func (s *Sync) camera(ctx context.Context, cam Camera, from, now time.Time, d *d
 			if ctx.Err() != nil {
 				return added, ctx.Err()
 			}
-			if s.failed[key]++; s.failed[key] < attempts {
+			if !s.byHand { // pressing a button a few times must not give up on a clip
+				s.failed[key]++
+			}
+			if s.failed[key] < attempts {
 				errs = append(errs, fmt.Errorf("clip of %s: %w", e.Start.Local().Format("2 Jan 15:04:05"), err))
 				continue // the others may be fine
 			}

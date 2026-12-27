@@ -1,6 +1,10 @@
 package views
 
-import "strconv"
+import (
+	"strconv"
+
+	"clipvault/internal/ghome"
+)
 
 // Schedule is where admins say when clips are deleted.
 templ Schedule(vm ScheduleVM) {
@@ -13,12 +17,29 @@ templ Schedule(vm ScheduleVM) {
 			@TopBar("schedule", vm.User)
 			<main class="mx-auto max-w-2xl px-4 pb-24 pt-8 sm:pt-16">
 				<h1 class="headline">Schedule</h1>
-				<p class="mt-3 text-lg text-soft">When ClipVault deletes clips by itself. Clips you keep are never deleted.</p>
+				<p class="mt-3 text-lg text-soft">When ClipVault fetches clips and deletes them by itself. Clips you keep are never deleted.</p>
 				if vm.Done != "" {
 					<p role="status" class="notice notice-good mt-6">{ vm.Done }</p>
 				}
 				if vm.Problem != "" {
 					<p role="alert" class="notice notice-warn mt-6">{ vm.Problem }</p>
+				}
+				if vm.Google.On {
+					<form method="post" action="/google/every" class="panel mt-8">
+						<label for="every" class="block text-lg font-semibold tracking-tight">Fetch clips from Google</label>
+						<p class="text-sm text-soft">How often ClipVault looks for new ones. Google may only keep clips for a few hours.</p>
+						<div class="mt-4 flex flex-wrap items-center justify-between gap-3">
+							<span class="flex items-center gap-2">
+								Every
+								<select id="every" name="every" class="input">
+									for _, n := range ghome.Intervals {
+										<option value={ strconv.Itoa(n) } selected?={ n == vm.Google.Every }>{ every(n) }</option>
+									}
+								</select>
+							</span>
+							<button type="submit" class="pill-btn">Save</button>
+						</div>
+					</form>
 				}
 				<form method="post" action="/schedule" class="mt-8 grid gap-5">
 					<section class="panel">

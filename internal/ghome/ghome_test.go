@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -301,4 +302,107 @@ func TestIsoDuration(t *testing.T) {
 func FuzzFields(f *testing.F) {
 	f.Add([]byte(device("a", "b", "c", "d", "e")))
 	f.Fuzz(func(t *testing.T, b []byte) { text(b, 7, 1, 2); fields(b, 4) })
+}
+
+// safe is a memory that several may use at once.
+type safe struct {
+	sync.Mutex
+	m memory
+}
+
+func (s *safe) Setting(ctx context.Context, k string) (string, error) {
+	s.Lock()
+	defer s.Unlock()
+	return s.m.Setting(ctx, k)
+}
+
+func (s *safe) SetSetting(ctx context.Context, k, v string) error {
+	s.Lock()
+	defer s.Unlock()
+	return s.m.SetSetting(ctx, k, v)
+}
+
+// Asking for a round doesn't wait for the next one, and says what came of it.
+func TestFetchNow(t *testing.T) {
+	f, connect := start(t)
+	m, root := &safe{m: memory{}}, t.TempDir()
+	changes, away := make(chan struct{}, 100), false
+	s := &Sync{Settings: m, Root: root, Folder: strings.ToLower, New: connect, Log: slog.New(slog.DiscardHandler),
+		Changed: func() { changes <- struct{}{} }, Check: func() error {
+			if away {
+				return errors.New("no drive")
+			}
+			return nil
+		}}
+	if s.State(t.Context()).On {
+		t.Error("on without a sign-in")
+	}
+	Save(t.Context(), m, Account{"x@example.com", "aas_et/key=", "0123456789abcdef"})
+	now := time.Now().Truncate(time.Millisecond)
+	bad := now.Add(-2 * time.Hour)
+	f.events = []Event{{now.Add(-time.Hour), time.Minute}, {bad, time.Minute}, {now.Add(-30 * time.Second), 20 * time.Second}}
+	expect := func(want string, failed bool) {
+		t.Helper()
+		for end := time.Now().Add(5 * time.Second); s.State(t.Context()).Busy; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal("nothing happened")
+			}
+		}
+		if st := s.State(t.Context()); !strings.Contains(st.Result, want) || st.Bad != failed {
+			t.Errorf("%+v, want %q", st, want)
+		}
+	}
+	ask := func(want string, failed bool) { t.Helper(); s.Fetch(); expect(want, failed) }
+	ctx, cancel := context.WithCancel(t.Context())
+	over := make(chan struct{})
+	s.Fetch()
+	s.Fetch() // twice is once
+	if st := s.State(t.Context()); !st.On || !st.Busy {
+		t.Errorf("after asking: %+v", st)
+	}
+	go func() { s.Run(ctx); close(over) }()
+	expect("Fetched 2 new clips", false) // and not the one that ended just now
+	time.Sleep(50 * time.Millisecond)
+	expect("Fetched 2 new clips", false) // no other round has followed
+	ask("no new clips", false)
+	if got, _ := filepath.Glob(root + "/*/*"); len(got) != 2 {
+		t.Errorf("got %q", got)
+	}
+	f.events = append(f.events, Event{now.Add(-3 * time.Hour), time.Minute})
+	ask("Fetched 1 new clip", false)
+	late := now.Add(-4 * time.Hour)
+	f.events, f.broken[late.UnixMilli()] = append(f.events, Event{late, time.Minute}), true
+	for range attempts + 2 {
+		ask("Google answered 404", true) // and it isn't given up
+	}
+	delete(f.broken, late.UnixMilli())
+	ask("Fetched 1 new clip", false)
+	away = true
+	ask("can't be reached", true)
+	if s.Problem() != "" {
+		t.Error("the missing drive was reported twice")
+	}
+	if n := s.State(t.Context()).Every; n != 2 {
+		t.Error("looks every", n)
+	}
+	if s.SetInterval(t.Context(), 0) == nil || s.SetInterval(t.Context(), 7) == nil {
+		t.Error("took an interval that isn't offered")
+	}
+	away = false
+	f.events = append(f.events, Event{now.Add(-5 * time.Hour), time.Minute})
+	if err := s.SetInterval(t.Context(), 15); err != nil || s.State(t.Context()).Every != 15 {
+		t.Error("not changed:", err)
+	}
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) { // it starts with a look
+		if got, _ := filepath.Glob(root + "/*/*.mp4"); len(got) == 5 {
+			break
+		} else if time.Now().After(end) {
+			t.Fatalf("got %q", got)
+		}
+	}
+	if len(changes) < 10 {
+		t.Error("the page wasn't told")
+	}
+	cancel()
+	<-over
 }

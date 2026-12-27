@@ -50,7 +50,8 @@ func init() {
 }
 
 type Server struct {
-	Live Live // nil when Nest isn't set up; set it before serving
+	Live   Live   // nil when Nest isn't set up; set it before serving
+	Google Google // fetches Google's clips; may be nil, and is set before serving too
 
 	cfg     config.Config
 	store   *store.Store
@@ -108,6 +109,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /schedule", s.admin(s.schedulePage))
 	mux.HandleFunc("POST /schedule", s.admin(s.saveSchedule))
 	mux.HandleFunc("POST /schedule/run", s.admin(s.cleanNow))
+	mux.HandleFunc("POST /google/every", s.admin(s.saveInterval))
+	mux.HandleFunc("POST /google/fetch", s.admin(s.fetchNow))
 	mux.HandleFunc("POST /recording", s.admin(s.recording))
 	mux.HandleFunc("POST /live/{camera}/start", s.liveCall(s.liveStart))
 	mux.HandleFunc("POST /live/{camera}/extend", s.liveCall(s.liveExtend))
@@ -144,6 +147,7 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 	vm.Version = s.version.Load()
 	vm.Status = s.status()
 	vm.Live = s.liveCameras()
+	vm.Google = s.google(r.Context())
 	vm.Problems = s.wrong()
 	s.render(w, r, http.StatusOK, views.Page(vm))
 }
@@ -304,6 +308,13 @@ func (s *Server) pushStatus(ctx context.Context, sse *datastar.ServerSentEventGe
 		return err
 	}
 	if err := sse.PatchElementTempl(views.RecordSwitch(s.status(), s.user(ctx).Admin)); err != nil {
+		return err
+	}
+	g := s.google(ctx)
+	if err := sse.PatchElementTempl(views.FetchButton(g, s.user(ctx).Admin)); err != nil {
+		return err
+	}
+	if err := sse.PatchElementTempl(views.FetchResult(g, s.user(ctx).Admin)); err != nil {
 		return err
 	}
 	return sse.PatchElementTempl(views.StatusPill(s.status(), len(s.wrong()) > 0))

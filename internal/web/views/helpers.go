@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"clipvault/internal/ghome"
 	"clipvault/internal/health"
 	"clipvault/internal/recorder"
 	"clipvault/internal/schedule"
@@ -61,6 +62,7 @@ type LibraryVM struct {
 	Camera    string           // camera picked when the page loads
 	Problems  []health.Problem
 	Live      []recorder.LiveCamera
+	Google    ghome.State   // fetching the clips Google recorded
 	Plan      schedule.Plan // when clips are deleted
 	Layout    string        // how the clips are laid out, one of Layouts
 	User      string        // who is signed in, "" when sign-in is off
@@ -95,6 +97,13 @@ func keepAction(c store.Clip) string {
 	return "@post('/clips/" + id(c.ID) + "/keep?on=" + on + "')"
 }
 
+func every(minutes int) string {
+	if minutes == 60 {
+		return "1 hour"
+	}
+	return plural(minutes, "minute")
+}
+
 func recordAction(on bool) string {
 	if on {
 		return "@post('/recording?on=0')"
@@ -121,6 +130,7 @@ var Layouts = []Layout{{"large", "Large thumbnails"}, {"medium", "Medium thumbna
 
 // ScheduleVM is the page on which admins say when clips are deleted.
 type ScheduleVM struct {
+	Google        ghome.State
 	User          store.User
 	Now           time.Time
 	Plan          schedule.Plan

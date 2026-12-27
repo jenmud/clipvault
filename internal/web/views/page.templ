@@ -3,6 +3,7 @@ package views
 import (
 	"strconv"
 
+	"clipvault/internal/ghome"
 	"clipvault/internal/health"
 	"clipvault/internal/recorder"
 	"clipvault/internal/schedule"
@@ -23,10 +24,12 @@ templ Page(vm LibraryVM) {
 				<div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
 					<h1 class="headline">Recordings</h1>
 					<div class="flex flex-wrap items-center gap-3">
+						@FetchButton(vm.Google, vm.Admin)
 						@RecordSwitch(vm.Status, vm.Admin)
 						@StatusPill(vm.Status, len(vm.Problems) > 0)
 					</div>
 				</div>
+				@FetchResult(vm.Google, vm.Admin)
 				@Problems(vm.Problems)
 				@WhatsNew(vm.Seen, vm.News, vm.Vision)
 				@Stats(vm.Totals, vm.Plan)
@@ -239,6 +242,30 @@ templ RecordSwitch(s recorder.Status, admin bool) {
 				<span id="recording-label" class="text-sm font-medium">Record events</span>
 				<button type="button" role="switch" class="switch" aria-labelledby="recording-label" aria-checked={ strconv.FormatBool(s.On) } data-on:click={ recordAction(s.On) }></button>
 			</div>
+		}
+	</div>
+}
+
+// FetchButton looks for new clips at Google at once. Every open page shows when that is going on.
+templ FetchButton(g ghome.State, admin bool) {
+	<div id="fetch" class={ templ.KV("hidden", !admin || !g.On) }>
+		if admin && g.On {
+			<button type="button" class="pill-btn disabled:opacity-60" disabled?={ g.Busy } title={ "ClipVault also looks by itself every " + every(g.Every) } data-on:click="@post('/google/fetch')">
+				if g.Busy {
+					Fetching…
+				} else {
+					Fetch from Google
+				}
+			</button>
+		}
+	</div>
+}
+
+// FetchResult says what came of it.
+templ FetchResult(g ghome.State, admin bool) {
+	<div id="fetch-result" role="status">
+		if admin && g.On && g.Result != "" {
+			<p class={ "mt-4 text-sm sm:text-right", templ.KV("text-soft", !g.Bad), templ.KV("font-medium text-amber-500", g.Bad) }>{ g.Result }</p>
 		}
 	</div>
 }

@@ -140,6 +140,7 @@ func run(log *slog.Logger) error {
 	}
 
 	gsync := newSync(cfg, db, dir, box, log)
+	gsync.Changed = func() { broker.Publish(events.Event{Kind: events.Status}) }
 	go gsync.Run(ctx)
 	k := &keeper{cfg: cfg, dir: dir, db: db, purger: purger, status: rec.Status, started: time.Now(), log: log}
 	go k.limit(ctx, newClips(ctx, broker))
@@ -171,6 +172,7 @@ func run(log *slog.Logger) error {
 	if rec != nil {
 		srv.Live = rec
 	}
+	srv.Google = gsync
 	go srv.TrackVersion(ctx)
 
 	switch {
