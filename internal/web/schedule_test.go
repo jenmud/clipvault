@@ -135,8 +135,13 @@ func TestStillClipsAreHidden(t *testing.T) {
 		t.Error("the clip doesn't say what Google saw")
 	}
 	shows("/?seen=still", "2")
+	shows("/?seen=google", "6")
 	if _, body := x.do("GET", "/", "", ""); !strings.Contains(body, "1 clip without movement hidden") {
 		t.Error("the page doesn't say that it hides something")
+	}
+
+	if _, body := x.do("GET", "/?seen=google", "", ""); strings.Contains(body, "Pictures of the") {
+		t.Error("the page promises pictures of Google")
 	}
 
 	// It leaves an open page once the search is done, and joins the other one.
@@ -146,6 +151,12 @@ func TestStillClipsAreHidden(t *testing.T) {
 			t.Fatal(err)
 		}
 		return w.Body.String()
+	}
+	if out := push(store.Google, x.s.pushUpdated, 6); !strings.Contains(out, `getElementById("clip-6")`) {
+		t.Errorf("a searched clip from Google should be redrawn in place: %s", out)
+	}
+	if out := push(store.Google, x.s.pushUpdated, 3); strings.Contains(out, "/clips/3/play") {
+		t.Error("another clip joins those from Google")
 	}
 	seen(1, vision.Result{})
 	if out := push(store.Everything, x.s.pushUpdated, 1); !strings.Contains(out, "selector #clip-1") || !strings.Contains(out, "mode remove") {

@@ -80,6 +80,10 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			f.t.Error(err)
 		}
+		if to, err := time.Parse(time.RFC3339, r.FormValue("end_time")); err != nil || to.Sub(from) > 24*time.Hour {
+			w.WriteHeader(400) // as Google does
+			return
+		}
 		if f.lists++; f.keeps > 0 && time.Since(from) > f.keeps {
 			w.WriteHeader(400)
 			fmt.Fprint(w, `{"error": {"code": 400, "message": "too\n long ago"}}`)
@@ -213,6 +217,25 @@ func TestSync(t *testing.T) {
 		t.Fatal("the key is still there", err)
 	}
 	once(2)
+}
+
+// Google lists a day at most, and every fetch but the first looks back further than that.
+func TestMoreThanADay(t *testing.T) {
+	f, connect := start(t)
+	m, root := memory{}, t.TempDir()
+	Save(t.Context(), m, Account{"x@example.com", "aas_et/key=", "0123456789abcdef"})
+	s := &Sync{Settings: m, Root: root, Folder: strings.ToLower, New: connect, Log: slog.New(slog.DiscardHandler)}
+	now := time.Now().Truncate(time.Millisecond)
+	f.events = []Event{{now.Add(-50 * time.Hour), time.Minute}, {now.Add(-30 * time.Hour), time.Minute}, {now.Add(-time.Hour), time.Minute}}
+	s.remember(t.Context(), done{Checked: now.Add(-10 * time.Hour)}) // so from 34 hours ago
+	for range 2 {
+		if err := s.Once(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := filepath.Glob(root + "/*/*"); len(got) != 2 {
+			t.Fatalf("got %q", got)
+		}
+	}
 }
 
 // Google refuses to list clips from before the plan's history.

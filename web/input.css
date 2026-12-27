@@ -302,6 +302,9 @@
   .no-scrollbar::-webkit-scrollbar { display: none; }
 }
 
+/* All the filters fit in one row on a small tablet too. */
+@media (width >= 40rem) and (width < 52rem) { .page-nav .segment { padding-inline: .5rem; font-size: .75rem; } }
+
 /* A finger needs more room than a mouse. */
 @media (pointer: coarse) {
   .chip, .track, .pill-btn, .bar-btn, .select-bar .danger-btn { min-height: 44px; }

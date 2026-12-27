@@ -73,6 +73,8 @@ func filterName(f store.Filter) string {
 		return "All activity"
 	case store.Still:
 		return "No movement"
+	case store.Google:
+		return "From Google"
 	}
 	return strings.ToUpper(string(f[:1])) + string(f[1:])
 }
@@ -82,7 +84,7 @@ func filters(vision bool) []store.Filter {
 	if vision {
 		return store.Filters
 	}
-	return []store.Filter{store.Everything, store.Kept}
+	return []store.Filter{store.Everything, store.Kept, store.Google}
 }
 
 func keepAction(c store.Clip) string {

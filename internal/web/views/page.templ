@@ -326,7 +326,7 @@ templ Sightings(f store.Filter, list []store.Sighting, clips bool) {
 					<button type="button" class="pill-btn mt-3 w-full sm:hidden" data-show="!$allSeen" data-on:click="$allSeen = true">Show all { strconv.Itoa(len(list)) } pictures</button>
 				}
 			</div>
-		} else if clips && f.Base() != store.Everything && f.Base() != store.Kept && f.Base() != store.Still {
+		} else if clips && f.Finds() {
 			<p class="mb-8 text-sm text-soft">Pictures of the { string(f.Base()) } appear here once these clips have been searched again. That happens in the background.</p>
 		}
 	</div>
@@ -351,6 +351,9 @@ templ Library(vm LibraryVM) {
 				} else if vm.Seen == store.Kept {
 					<h2 class="mt-5 text-xl font-semibold tracking-tight">No kept clips</h2>
 					<p class="mt-2 text-sm text-soft">Open a clip and press the bookmark to keep it. Kept clips are never deleted automatically.</p>
+				} else if vm.Seen == store.Google {
+					<h2 class="mt-5 text-xl font-semibold tracking-tight">No clips from Google</h2>
+					<p class="mt-2 text-sm text-soft">Clips that Google recorded appear here once ClipVault has fetched them. That needs a sign-in: run <code>clipvault google</code>.</p>
 				} else if len(vm.Seen.Picks()) > 0 {
 					<h2 class="mt-5 text-xl font-semibold tracking-tight">That video is no longer here</h2>
 					<p class="mt-2 text-sm text-soft">It was deleted, or searched again since. Show all { string(vm.Seen.Base()) } and pick another picture.</p>

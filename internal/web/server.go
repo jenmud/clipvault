@@ -453,7 +453,7 @@ func (s *Server) pushRemoved(ctx context.Context, sse *datastar.ServerSentEventG
 
 // pushUpdated shows what was found in clips that have just been analysed.
 func (s *Server) pushUpdated(ctx context.Context, sse *datastar.ServerSentEventGenerator, f store.Filter, ids []int64) error {
-	if f != store.Everything && f != store.Kept && f != store.Still {
+	if f.Finds() {
 		if devs, err := s.devices(ctx, f); err != nil {
 			return err
 		} else if len(devs) > 0 {
@@ -478,7 +478,7 @@ func (s *Server) pushUpdated(ctx context.Context, sse *datastar.ServerSentEventG
 			}
 			continue
 		}
-		if f == store.Everything {
+		if f == store.Everything || f == store.Google { // it is there already
 			if err := s.replaceCard(ctx, sse, c); err != nil {
 				return err
 			}

@@ -71,7 +71,7 @@ type Sync struct {
 	problem string
 }
 
-// reach is how far back Google answers for a camera. It depends on the plan, so look again now and then.
+// reach is how far back Google answers for a camera. That may change, so look again now and then.
 type reach struct {
 	back  time.Duration
 	until time.Time
@@ -199,7 +199,8 @@ func (s *Sync) remember(ctx context.Context, d done) error {
 }
 
 // events lists a camera's clips from now back to from, or as far back as Google goes. Google refuses
-// a period that is longer than the plan keeps clips, so ask for shorter ones until it answers.
+// to list more than a day at once, and maybe what is older than the plan keeps: ask for a day at a
+// time, and for less until it answers.
 func (s *Sync) events(ctx context.Context, cam Camera, from, now time.Time) ([]Event, error) {
 	if r, ok := s.reach[cam.ID]; ok && now.Before(r.until) && from.Before(now.Add(-r.back)) {
 		from = now.Add(-r.back)
@@ -223,7 +224,7 @@ func (s *Sync) events(ctx context.Context, cam Camera, from, now time.Time) ([]E
 			}
 			back := now.Sub(to)
 			s.reach[cam.ID] = reach{back, now.Add(24 * time.Hour)}
-			s.Log.Info("Google keeps this camera's clips for a limited time", "camera", cam.Name, "at_least", back)
+			s.Log.Info("Google lists no older clips of this camera", "camera", cam.Name, "back", back)
 			break
 		}
 		if err != nil {

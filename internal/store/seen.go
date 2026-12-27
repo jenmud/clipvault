@@ -51,11 +51,12 @@ const (
 	Vehicles   Filter = "vehicles"
 	Animals    Filter = "animals"
 	Kept       Filter = "kept"
+	Google     Filter = "google" // fetched from Google
 	Still      Filter = "still"
 	All        Filter = "all" // really every clip; not for pages
 )
 
-var Filters = []Filter{Everything, People, Faces, Vehicles, Animals, Kept, Still}
+var Filters = []Filter{Everything, People, Faces, Vehicles, Animals, Kept, Google, Still}
 
 // ParseFilter returns Everything for anything it doesn't know. After a colon may come the numbers
 // of tracks picked by their picture, as in "people:12,15": then only their clips are shown.
@@ -118,6 +119,8 @@ func (f Filter) where() string {
 		return "NOT " + still
 	case Still:
 		return still
+	case Google:
+		return "filename GLOB '*_google.*'"
 	}
 	w := string(f.Base()) + " > 0"
 	if p := f.Picks(); len(p) > 0 {
@@ -140,6 +143,9 @@ func (f Filter) sighting() string {
 	}
 	return ""
 }
+
+// Finds reports whether the filter is for something that is found by searching the clips.
+func (f Filter) Finds() bool { return f.sighting() != "" }
 
 // Sighting is one person or thing in one clip, to pick clips by.
 type Sighting struct {
@@ -191,6 +197,8 @@ func (f Filter) Matches(c Clip) bool {
 		return c.Seen.Animals > 0
 	case Kept:
 		return c.Kept
+	case Google:
+		return c.Trigger() == "google"
 	case Still:
 		return c.Seen.Still
 	case Everything:
