@@ -32,6 +32,8 @@ type fake struct {
 	broken           map[int64]bool // clips that can't be fetched
 	denied           bool
 	downloads, homes int
+	keeps            time.Duration // how far back the plan goes; 0 is forever
+	lists            int
 }
 
 const camera = "action.devices.traits.CameraStream"
@@ -77,6 +79,11 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		from, err := time.Parse(time.RFC3339, r.FormValue("start_time"))
 		if err != nil {
 			f.t.Error(err)
+		}
+		if f.lists++; f.keeps > 0 && time.Since(from) > f.keeps {
+			w.WriteHeader(400)
+			fmt.Fprint(w, `{"error": {"code": 400, "message": "too\n long ago"}}`)
+			return
 		}
 		fmt.Fprint(w, `<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011">`)
 		for _, e := range f.events {
@@ -206,6 +213,44 @@ func TestSync(t *testing.T) {
 		t.Fatal("the key is still there", err)
 	}
 	once(2)
+}
+
+// Google refuses to list clips from before the plan's history.
+func TestShortHistory(t *testing.T) {
+	f, connect := start(t)
+	m, root := memory{}, t.TempDir()
+	Save(t.Context(), m, Account{"x@example.com", "aas_et/key=", "0123456789abcdef"})
+	s := &Sync{Settings: m, Root: root, Folder: strings.ToLower, New: connect, Log: slog.New(slog.DiscardHandler)}
+	now := time.Now().Truncate(time.Millisecond)
+	for _, h := range []int{1, 2, 4, 5, 20} {
+		f.events = append(f.events, Event{now.Add(-time.Duration(h) * time.Hour), time.Minute})
+	}
+	f.keeps = 6*time.Hour + time.Minute
+	if err := s.Once(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := filepath.Glob(root + "/*/*"); len(got) != 4 {
+		t.Fatalf("got %q", got)
+	}
+	f.lists = 0
+	if err := s.Once(t.Context()); err != nil || f.lists != 2 {
+		t.Errorf("asked %d times for two cameras, %v", f.lists, err)
+	}
+	f.keeps = time.Minute // refused whatever the period
+	if err := s.Once(t.Context()); err == nil || !strings.Contains(err.Error(), "400 (too long ago)") {
+		t.Error(err)
+	}
+}
+
+func TestWhyNot(t *testing.T) {
+	for in, want := range map[string]string{
+		"": "", "plain\n text": "plain text",
+		"<html><title>Error</title><style>a{}</style><p>Bad <b>request</b></p>": "Bad request",
+	} {
+		if got := whyNot([]byte(in)); got != want {
+			t.Errorf("%q: %q", in, got)
+		}
+	}
 }
 
 func TestDriveAway(t *testing.T) {

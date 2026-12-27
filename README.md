@@ -135,7 +135,7 @@ Google's clips start before the event, and Google records some events that it ne
 - **Google offers no official way to do this.** ClipVault uses what the Google Home app uses. It can stop working at any time and may be against Google's terms.
 - **Use a separate Google account.** The saved key opens the whole account, and it is in ClipVault's database and its backups. Make a new account and invite it to your home in the Google Home app.
 - It looks every two minutes, fetches the last 24 hours the first time, and shows a problem on the page if it can't. Clips you delete don't come back. The start of clips over 10 minutes is fetched, not the rest.
-- You get only what your Google plan keeps, and both clips of an event take up space.
+- You get only what your Google plan keeps (a few hours without a subscription), and both clips of an event take up space.
 
 ## Watching live
 

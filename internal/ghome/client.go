@@ -10,6 +10,7 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 const (
@@ -186,15 +188,50 @@ func (c *Client) send(req *http.Request, scope string) (*http.Response, error) {
 		return nil, err
 	}
 	if res.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(res.Body, 4<<10))
 		res.Body.Close()
 		if res.StatusCode == http.StatusUnauthorized { // ask for a new one next time
 			c.mu.Lock()
 			delete(c.tokens, scope)
 			c.mu.Unlock()
 		}
-		return nil, fmt.Errorf("Google answered %d", res.StatusCode)
+		return nil, &refusal{res.StatusCode, whyNot(b)}
 	}
 	return res, nil
+}
+
+// refusal is an answer other than yes, with what Google said about it.
+type refusal struct {
+	code int
+	why  string
+}
+
+func (r *refusal) Error() string {
+	s := fmt.Sprintf("Google answered %d", r.code)
+	if r.why != "" {
+		s += " (" + r.why + ")"
+	}
+	return s
+}
+
+var tagRe = regexp.MustCompile(`(?s)<(style|script|title).*?</(style|script|title)>|<[^>]*>`)
+
+// whyNot finds the words in the body of a refusal, which may be JSON, a web page or plain text.
+func whyNot(b []byte) string {
+	var j struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	s := string(b)
+	if json.Unmarshal(b, &j) == nil && j.Error.Message != "" {
+		s = j.Error.Message
+	}
+	s = strings.Join(strings.FieldsFunc(tagRe.ReplaceAllString(s, " "), func(r rune) bool { return unicode.IsSpace(r) || !unicode.IsPrint(r) }), " ")
+	if r := []rune(s); len(r) > 200 {
+		s = string(r[:200]) + "…"
+	}
+	return s
 }
 
 // Cameras lists the Nest cameras of the account's home.

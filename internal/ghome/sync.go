@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
@@ -19,6 +20,7 @@ const (
 	farthest = 30 * 24 * time.Hour // after being off for long
 	longest  = 10 * time.Minute    // of one clip
 	attempts = 5                   // at one clip
+	shortest = time.Hour           // period to ask for
 
 	accountKey = "google_account"
 	doneKey    = "google_clips"
@@ -63,9 +65,16 @@ type Sync struct {
 
 	client *Client
 	failed map[string]int
+	reach  map[string]reach
 
 	mu      sync.Mutex
 	problem string
+}
+
+// reach is how far back Google answers for a camera. It depends on the plan, so look again now and then.
+type reach struct {
+	back  time.Duration
+	until time.Time
 }
 
 // done is what was fetched. Clips that were deleted here must not come back.
@@ -118,7 +127,7 @@ func (s *Sync) Once(ctx context.Context) error {
 		}
 	}
 	if s.client == nil || s.client.Account != a {
-		s.client, s.failed = s.New(a), map[string]int{}
+		s.client, s.failed, s.reach = s.New(a), map[string]int{}, map[string]reach{}
 	}
 	cams, err := s.client.Cameras(ctx)
 	if err != nil {
@@ -189,8 +198,50 @@ func (s *Sync) remember(ctx context.Context, d done) error {
 	return s.Settings.SetSetting(ctx, doneKey, string(b))
 }
 
+// events lists a camera's clips from now back to from, or as far back as Google goes. Google refuses
+// a period that is longer than the plan keeps clips, so ask for shorter ones until it answers.
+func (s *Sync) events(ctx context.Context, cam Camera, from, now time.Time) ([]Event, error) {
+	if r, ok := s.reach[cam.ID]; ok && now.Before(r.until) && from.Before(now.Add(-r.back)) {
+		from = now.Add(-r.back)
+	}
+	var out []Event
+	seen := map[int64]bool{}
+	for to, span := now, lookBack; to.After(from); {
+		start := to.Add(-span)
+		if start.Before(from) {
+			start = from
+		}
+		evs, err := s.client.Events(ctx, cam.ID, start, to)
+		var no *refusal
+		if errors.As(err, &no) && no.code == http.StatusBadRequest {
+			if span = to.Sub(start) / 2; span >= shortest {
+				continue
+			}
+			if to.Equal(now) { // not even the last hour or two: something else is wrong
+				delete(s.reach, cam.ID)
+				return nil, err
+			}
+			back := now.Sub(to)
+			s.reach[cam.ID] = reach{back, now.Add(24 * time.Hour)}
+			s.Log.Info("Google keeps this camera's clips for a limited time", "camera", cam.Name, "at_least", back)
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range evs {
+			if at := e.Start.UnixMilli(); !seen[at] { // one on the edge of two periods is in both
+				seen[at] = true
+				out = append(out, e)
+			}
+		}
+		to = start
+	}
+	return out, nil
+}
+
 func (s *Sync) camera(ctx context.Context, cam Camera, from, now time.Time, d *done) (added int, err error) {
-	evs, err := s.client.Events(ctx, cam.ID, from, now)
+	evs, err := s.events(ctx, cam, from, now)
 	if err != nil {
 		return 0, err
 	}
