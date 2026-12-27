@@ -82,6 +82,7 @@ type Sync struct {
 	Check    func() error // whether Root can be written to; may be nil
 	Saved    func()       // after new clips; may be nil
 	Changed  func()       // when State has changed; may be nil
+	Moved    func()       // when only State.Progress has; may be nil
 	Log      *slog.Logger
 	New      func(Account) *Client
 
@@ -96,6 +97,30 @@ type Sync struct {
 	wake    chan struct{} // ends the wait for the next one
 	result  string        // of the last round that was asked for, until the next one
 	bad     bool          // ... and it failed
+
+	progress Progress
+	told     time.Time // when Moved was last called in this round, if it was
+}
+
+// Progress is how far a round has got. First every camera is asked for its list, then the clips are
+// downloaded.
+type Progress struct {
+	Camera    string // empty until Google has listed the cameras
+	Step, Of  int    // cameras, or clips once downloading
+	Download  bool
+	Got, Size int64 // bytes of this clip; Size is 0 when Google doesn't say
+}
+
+// Share is the part of the downloads that is done, from 0 to 1, or -1 if that can't be told.
+func (p Progress) Share() float64 {
+	if !p.Download || p.Of < 1 || p.Of == 1 && p.Size <= 0 {
+		return -1
+	}
+	part := 0.0
+	if p.Size > 0 {
+		part = min(float64(p.Got)/float64(p.Size), 1)
+	}
+	return (float64(p.Step-1) + part) / float64(p.Of)
 }
 
 // State is what the page shows about fetching.
@@ -105,6 +130,8 @@ type State struct {
 	Every  int  // minutes between looks
 	Result string
 	Bad    bool
+
+	Progress Progress // while Busy or downloading
 }
 
 var errAway = errors.New("the recordings folder can't be reached")
@@ -114,7 +141,7 @@ func (s *Sync) State(ctx context.Context) State {
 	every, _ := Interval(ctx, s.Settings)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return State{On: err == nil && a.Token != "", Every: every, Busy: s.asked, Result: s.result, Bad: s.bad}
+	return State{On: err == nil && a.Token != "", Every: every, Busy: s.asked, Result: s.result, Bad: s.bad, Progress: s.progress}
 }
 
 // Fetch has Run look for new clips now, or right after the round it is busy with.
@@ -156,6 +183,24 @@ func (s *Sync) waker() chan struct{} {
 		s.wake = make(chan struct{}, 1)
 	}
 	return s.wake
+}
+
+const moveEvery = 250 * time.Millisecond
+
+// report notes how far the round is. The page hears of each step, and now and then of the bytes, but
+// not of a round that nobody asked for until it finds something.
+func (s *Sync) report(p Progress) {
+	s.mu.Lock()
+	step := p.Download != s.progress.Download || p.Step != s.progress.Step || p.Camera != s.progress.Camera
+	s.progress = p
+	tell := (p.Download || s.asked) && (step || time.Since(s.told) >= moveEvery)
+	if tell {
+		s.told = time.Now()
+	}
+	s.mu.Unlock()
+	if tell && s.Moved != nil {
+		s.Moved()
+	}
 }
 
 func (s *Sync) changed() {
@@ -200,7 +245,8 @@ func (s *Sync) Run(ctx context.Context) {
 			return
 		}
 		s.mu.Lock()
-		news := s.byHand || s.result != ""
+		news := s.byHand || s.result != "" || !s.told.IsZero()
+		s.progress, s.told = Progress{}, time.Time{}
 		if s.byHand {
 			s.asked = false
 			s.result, s.bad = said(added, err), err != nil
@@ -304,11 +350,32 @@ func (s *Sync) round(ctx context.Context) (added int, err error) {
 	}
 
 	var errs []error
-	for _, cam := range cams {
-		n, err := s.camera(ctx, cam, from, now, &d)
-		added += n
+	var jobs []job
+	for i, cam := range cams {
+		s.report(Progress{Camera: cam.Name, Step: i + 1, Of: len(cams)})
+		evs, err := s.wanted(ctx, cam, from, now, d)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", cam.Name, err))
+		}
+		for _, e := range evs {
+			jobs = append(jobs, job{cam, e})
+		}
+	}
+	for i, j := range jobs {
+		if ctx.Err() != nil {
+			break
+		}
+		p := Progress{Camera: j.cam.Name, Step: i + 1, Of: len(jobs), Download: true}
+		s.report(p)
+		ok, err := s.get(ctx, j, &d, func(n, size int64) {
+			p.Got, p.Size = n, size
+			s.report(p)
+		})
+		if ok {
+			added++
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", j.cam.Name, err))
 		}
 	}
 	if added > 0 && s.Saved != nil {
@@ -384,54 +451,63 @@ func (s *Sync) events(ctx context.Context, cam Camera, from, now time.Time) ([]E
 	return out, nil
 }
 
-func (s *Sync) camera(ctx context.Context, cam Camera, from, now time.Time, d *done) (added int, err error) {
+// job is a clip to download.
+type job struct {
+	cam Camera
+	Event
+}
+
+// wanted lists the clips of a camera that are over and haven't been fetched.
+func (s *Sync) wanted(ctx context.Context, cam Camera, from, now time.Time, d done) ([]Event, error) {
 	evs, err := s.events(ctx, cam, from, now)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	var errs []error
 	have := map[int64]bool{}
 	for _, t := range d.Clips[cam.ID] {
 		have[t] = true
 	}
+	var out []Event
 	for _, e := range evs {
 		at := e.Start.UnixMilli()
 		if have[at] || e.End().After(now.Add(-settled)) {
 			continue
 		}
 		have[at] = true
-		if e.Length > longest {
-			s.Log.Warn("Google's clip is long: only its start is fetched", "camera", cam.Name, "length", e.Length, "fetched", longest)
-			e.Length = longest
-		}
-		key := fmt.Sprint(cam.ID, at)
-		path, err := s.fetch(ctx, cam, e)
-		if err != nil {
-			if ctx.Err() != nil {
-				return added, ctx.Err()
-			}
-			if !s.byHand { // pressing a button a few times must not give up on a clip
-				s.failed[key]++
-			}
-			if s.failed[key] < attempts {
-				errs = append(errs, fmt.Errorf("clip of %s: %w", e.Start.Local().Format("2 Jan 15:04:05"), err))
-				continue // the others may be fine
-			}
-			s.Log.Error("giving up on one of Google's clips", "camera", cam.Name, "at", e.Start.Local(), "err", err)
-		} else {
-			added++
-			s.Log.Info("fetched a clip from Google", "camera", cam.Name, "path", path)
-		}
-		delete(s.failed, key)
-		d.Clips[cam.ID] = append(d.Clips[cam.ID], at)
-		if err := s.remember(ctx, *d); err != nil {
-			return added, err
-		}
+		out = append(out, e)
 	}
-	return added, errors.Join(errs...)
+	return out, nil
 }
 
-func (s *Sync) fetch(ctx context.Context, cam Camera, e Event) (string, error) {
+// get downloads a clip and remembers that. It reports whether there is a new clip.
+func (s *Sync) get(ctx context.Context, j job, d *done, got func(n, size int64)) (bool, error) {
+	cam, e, at := j.cam, j.Event, j.Start.UnixMilli()
+	if e.Length > longest {
+		s.Log.Warn("Google's clip is long: only its start is fetched", "camera", cam.Name, "length", e.Length, "fetched", longest)
+		e.Length = longest
+	}
+	key := fmt.Sprint(cam.ID, at)
+	path, err := s.fetch(ctx, cam, e, got)
+	if err != nil {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		if !s.byHand { // pressing a button a few times must not give up on a clip
+			s.failed[key]++
+		}
+		if s.failed[key] < attempts {
+			return false, fmt.Errorf("clip of %s: %w", e.Start.Local().Format("2 Jan 15:04:05"), err)
+		}
+		s.Log.Error("giving up on one of Google's clips", "camera", cam.Name, "at", e.Start.Local(), "err", err)
+	} else {
+		s.Log.Info("fetched a clip from Google", "camera", cam.Name, "path", path)
+	}
+	delete(s.failed, key)
+	d.Clips[cam.ID] = append(d.Clips[cam.ID], at)
+	return err == nil, s.remember(ctx, *d)
+}
+
+func (s *Sync) fetch(ctx context.Context, cam Camera, e Event, got func(n, size int64)) (string, error) {
 	dir := filepath.Join(s.Root, s.Folder(cam.Name))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
@@ -446,7 +522,7 @@ func (s *Sync) fetch(ctx context.Context, cam Camera, e Event) (string, error) {
 		return "", err
 	}
 	defer os.Remove(part) // unless it was renamed
-	if err := errors.Join(s.client.Download(ctx, cam.ID, e, f), f.Close()); err != nil {
+	if err := errors.Join(s.client.Download(ctx, cam.ID, e, f, got), f.Close()); err != nil {
 		return "", err
 	}
 	return path, os.Rename(part, path)

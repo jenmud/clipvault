@@ -354,8 +354,21 @@ func (c *Client) Events(ctx context.Context, device string, from, to time.Time) 
 	return out, nil
 }
 
-// Download writes a clip to w.
-func (c *Client) Download(ctx context.Context, device string, e Event, w io.Writer) error {
+// counter tells how many bytes have passed.
+type counter struct {
+	n    int64
+	tell func(n int64)
+}
+
+func (c *counter) Write(p []byte) (int, error) {
+	c.n += int64(len(p))
+	c.tell(c.n)
+	return len(p), nil
+}
+
+// Download writes a clip to w. It tells got how many bytes there are so far, and in all if Google
+// says so, or else 0.
+func (c *Client) Download(ctx context.Context, device string, e Event, w io.Writer, got func(n, size int64)) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	res, err := c.video(ctx, "mp4clip", device, url.Values{
@@ -372,7 +385,9 @@ func (c *Client) Download(ctx context.Context, device string, e Event, w io.Writ
 	if _, err := w.Write(head); err != nil {
 		return err
 	}
-	n, err := io.Copy(w, io.LimitReader(res.Body, maxClip))
+	size := max(res.ContentLength, 0)
+	count := &counter{n: int64(len(head)), tell: func(n int64) { got(n, size) }}
+	n, err := io.Copy(io.MultiWriter(w, count), io.LimitReader(res.Body, maxClip))
 	if err == nil && n == maxClip {
 		err = errors.New("the clip is too large")
 	}

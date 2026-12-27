@@ -6,13 +6,14 @@ import "sync"
 type Kind int
 
 const (
-	Added   Kind = iota // IDs holds new clip ids
-	Updated             // IDs holds clips that have been analysed
-	Kept                // IDs holds clips that were marked, or unmarked, to be kept
-	Removed             // IDs holds deleted clip ids
-	Watched             // User has watched the clips in IDs, or all of them if there are none
-	Status              // the Nest connection or a recording changed; the library did not
-	Refresh             // something big changed (purge, rescan): re-render everything
+	Added    Kind = iota // IDs holds new clip ids
+	Updated              // IDs holds clips that have been analysed
+	Kept                 // IDs holds clips that were marked, or unmarked, to be kept
+	Removed              // IDs holds deleted clip ids
+	Watched              // User has watched the clips in IDs, or all of them if there are none
+	Status               // the Nest connection or a recording changed; the library did not
+	Fetching             // fetching from Google has got further; the library did not change
+	Refresh              // something big changed (purge, rescan): re-render everything
 )
 
 type Event struct {

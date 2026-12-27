@@ -16,6 +16,7 @@ import (
 	"clipvault/internal/health"
 	"clipvault/internal/recorder"
 	"clipvault/internal/store"
+	"clipvault/internal/web/views"
 )
 
 type fakeGoogle struct {
@@ -102,5 +103,39 @@ func TestInterval(t *testing.T) {
 	}
 	if _, body := x.do("GET", "/schedule?done=google", "", ""); !strings.Contains(body, `<option value="15" selected>15 minutes</option>`) || !strings.Contains(body, "checks Google this often") {
 		t.Error("not shown")
+	}
+}
+
+func TestFetchProgress(t *testing.T) {
+	show := func(st ghome.State, admin bool) string {
+		var b strings.Builder
+		if err := views.FetchProgress(st, admin).Render(t.Context(), &b); err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
+	}
+	half := ghome.Progress{Camera: "Front <door>", Step: 2, Of: 4, Download: true, Got: 1 << 20, Size: 2 << 20}
+	for _, c := range []struct {
+		st   ghome.State
+		want []string
+	}{
+		{ghome.State{On: true, Busy: true}, []string{"Asking Google", "progress-unknown"}},
+		{ghome.State{On: true, Busy: true, Progress: ghome.Progress{Camera: "Yard", Step: 1, Of: 3}}, []string{"Checking Yard (1 of 3)", "progress-unknown"}},
+		{ghome.State{On: true, Progress: half}, []string{"Clip 2 of 4 · Front &lt;door&gt;", "1.0 MB of 2.0 MB", `aria-valuenow="37"`, "width: 37.5%"}},
+	} {
+		got := show(c.st, true)
+		for _, w := range c.want {
+			if !strings.Contains(got, w) {
+				t.Errorf("%q is missing in %s", w, got)
+			}
+		}
+		if got := show(c.st, false); strings.Contains(got, "progressbar") {
+			t.Error("shown to someone who is no admin")
+		}
+	}
+	for _, st := range []ghome.State{{}, {On: true}, {On: true, Progress: ghome.Progress{Camera: "Yard", Step: 1, Of: 3}}} {
+		if got := show(st, true); strings.Contains(got, "progressbar") {
+			t.Errorf("a bar for %+v", st)
+		}
 	}
 }

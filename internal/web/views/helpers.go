@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/a-h/templ"
+
 	"clipvault/internal/ghome"
 	"clipvault/internal/health"
 	"clipvault/internal/recorder"
@@ -95,6 +97,41 @@ func keepAction(c store.Clip) string {
 		on = "0"
 	}
 	return "@post('/clips/" + id(c.ID) + "/keep?on=" + on + "')"
+}
+
+func fetchStep(p ghome.Progress) string {
+	switch {
+	case p.Camera == "":
+		return "Asking Google for your cameras"
+	case !p.Download:
+		return fmt.Sprintf("Checking %s (%d of %d)", p.Camera, p.Step, p.Of)
+	}
+	return fmt.Sprintf("Clip %d of %d · %s", p.Step, p.Of, p.Camera) // short, for phones
+}
+
+func fetchBytes(p ghome.Progress) string {
+	switch {
+	case !p.Download || p.Got == 0:
+		return ""
+	case p.Size > 0:
+		return HumanBytes(p.Got) + " of " + HumanBytes(p.Size)
+	}
+	return HumanBytes(p.Got)
+}
+
+// A bar without a value is one that moves without saying how far it is.
+func valueNow(share float64) templ.Attributes {
+	if share < 0 {
+		return nil
+	}
+	return templ.Attributes{"aria-valuenow": strconv.Itoa(int(share * 100))}
+}
+
+func barWidth(share float64) string {
+	if share < 0 {
+		return "width: 35%"
+	}
+	return fmt.Sprintf("width: %.1f%%", max(share*100, 2)) // enough to be seen
 }
 
 func every(minutes int) string {

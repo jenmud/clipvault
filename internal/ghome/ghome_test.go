@@ -406,3 +406,67 @@ func TestFetchNow(t *testing.T) {
 	cancel()
 	<-over
 }
+
+// The page hears which camera is being checked and how far the downloads are.
+func TestProgress(t *testing.T) {
+	f, connect := start(t)
+	now := time.Now().Truncate(time.Millisecond)
+	f.events = []Event{{now.Add(-time.Hour), time.Minute}, {now.Add(-2 * time.Hour), time.Minute}}
+	m := &safe{m: memory{}}
+	Save(t.Context(), m, Account{"x@example.com", "aas_et/key=", "0123456789abcdef"})
+	s := &Sync{Settings: m, Root: t.TempDir(), Folder: strings.ToLower, New: connect, Log: slog.New(slog.DiscardHandler)}
+	var steps []string
+	s.Moved = func() {
+		p := s.State(t.Context()).Progress
+		if sh := p.Share(); p.Got > 0 && (sh < 0 || sh > 1) || !p.Download && sh != -1 {
+			t.Errorf("%+v is %f done", p, sh)
+		}
+		steps = append(steps, fmt.Sprint(p.Camera, " ", p.Step, "/", p.Of, " ", p.Download))
+	}
+	finish := make(chan struct{}, 1)
+	s.Changed = func() {
+		if !s.State(t.Context()).Busy {
+			finish <- struct{}{}
+		}
+	}
+	round := func(want ...string) {
+		t.Helper()
+		steps = nil
+		ctx, cancel := context.WithCancel(t.Context())
+		over := make(chan struct{})
+		go func() { s.Run(ctx); close(over) }()
+		select {
+		case <-finish:
+		case <-time.After(time.Second): // nothing to tell
+		}
+		cancel()
+		<-over
+		if strings.Join(steps, ", ") != strings.Join(want, ", ") {
+			t.Errorf("got %q, want %q", steps, want)
+		}
+		if p := s.State(t.Context()).Progress; p != (Progress{}) {
+			t.Errorf("left over: %+v", p)
+		}
+	}
+	s.Fetch()
+	round("Front door 1/2 false", "Kitchen 2/2 false", "Front door 1/2 true", "Front door 2/2 true")
+	round() // by itself, with nothing new
+	f.events = append(f.events, Event{now.Add(-3 * time.Hour), time.Minute})
+	round("Front door 1/1 true") // by itself, with a clip
+
+	for _, c := range []struct {
+		p    Progress
+		want float64
+	}{
+		{Progress{}, -1},
+		{Progress{Step: 1, Of: 3}, -1},
+		{Progress{Step: 1, Of: 1, Download: true, Got: 5}, -1},
+		{Progress{Step: 1, Of: 1, Download: true, Got: 5, Size: 10}, 0.5},
+		{Progress{Step: 3, Of: 4, Download: true, Got: 5}, 0.5},
+		{Progress{Step: 4, Of: 4, Download: true, Got: 30, Size: 10}, 1},
+	} {
+		if got := c.p.Share(); got != c.want {
+			t.Errorf("%+v: %f, want %f", c.p, got, c.want)
+		}
+	}
+}

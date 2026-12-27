@@ -79,7 +79,7 @@ func (s *Server) TrackVersion(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case ev := <-ch:
-			if ev.Kind != events.Status && ev.Kind != events.Watched {
+			if ev.Kind != events.Status && ev.Kind != events.Watched && ev.Kind != events.Fetching {
 				s.version.Add(1)
 			}
 		}
@@ -288,6 +288,8 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 				err = s.pushKept(r.Context(), sse, f, ev.IDs)
 			case events.Watched:
 				err = s.pushWatched(r.Context(), sse, f, ev)
+			case events.Fetching:
+				err = s.pushFetch(r.Context(), sse)
 			case events.Status:
 				err = s.pushStatus(r.Context(), sse)
 			default:
@@ -310,14 +312,21 @@ func (s *Server) pushStatus(ctx context.Context, sse *datastar.ServerSentEventGe
 	if err := sse.PatchElementTempl(views.RecordSwitch(s.status(), s.user(ctx).Admin)); err != nil {
 		return err
 	}
-	g := s.google(ctx)
-	if err := sse.PatchElementTempl(views.FetchButton(g, s.user(ctx).Admin)); err != nil {
-		return err
-	}
-	if err := sse.PatchElementTempl(views.FetchResult(g, s.user(ctx).Admin)); err != nil {
+	if err := s.pushFetch(ctx, sse); err != nil {
 		return err
 	}
 	return sse.PatchElementTempl(views.StatusPill(s.status(), len(s.wrong()) > 0))
+}
+
+func (s *Server) pushFetch(ctx context.Context, sse *datastar.ServerSentEventGenerator) error {
+	g, admin := s.google(ctx), s.user(ctx).Admin
+	if err := sse.PatchElementTempl(views.FetchButton(g, admin)); err != nil {
+		return err
+	}
+	if err := sse.PatchElementTempl(views.FetchProgress(g, admin)); err != nil {
+		return err
+	}
+	return sse.PatchElementTempl(views.FetchResult(g, admin))
 }
 
 func (s *Server) pushRefresh(ctx context.Context, sse *datastar.ServerSentEventGenerator, f store.Filter) error {

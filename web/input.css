@@ -102,6 +102,9 @@
   .live-bar { @apply grid grid-cols-2 items-center gap-2 sm:flex sm:flex-wrap; }
   @media (width < 40rem) { .live-bar .chip { @apply min-w-0 shrink justify-start whitespace-normal text-left leading-tight; } }
 
+  .progress { @apply h-1.5 overflow-hidden rounded-full bg-fill; }
+  .progress-bar { @apply h-full rounded-full; background: var(--accent); transition: width .3s var(--ease-smooth); }
+  .progress-unknown { animation: progress-slide 1.3s ease-in-out infinite; transition: none; }
   .chip, .pill-btn, .bar-btn { @apply inline-flex shrink-0 items-center justify-center gap-2 rounded-full text-sm font-medium whitespace-nowrap transition duration-300 ease-smooth active:scale-[.96]; }
   .chip { @apply bg-fill px-3.5 py-1.5 text-fg; }
   .chip:not(:disabled):hover { background: color-mix(in srgb, var(--fg) 14%, transparent); }
@@ -382,6 +385,7 @@ html:has(#player:not([style*="none"])), html:has(dialog[open]) { overflow: hidde
 
 @keyframes rise { from { opacity: .2; transform: translateY(28px) scale(.97); } }
 @keyframes clip-in { from { opacity: 0; transform: translateY(14px) scale(.94); } }
+@keyframes progress-slide { from { transform: translateX(-100%); } to { transform: translateX(286%); } }
 @keyframes toast-in { from { opacity: 0; transform: translateY(16px) scale(.94); } }
 
 @media (prefers-reduced-motion: reduce) {
