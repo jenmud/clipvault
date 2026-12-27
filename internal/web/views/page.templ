@@ -478,8 +478,54 @@ templ Player() {
 		<div class="absolute inset-0 bg-black/75 backdrop-blur-2xl" data-on:click="$open = false; document.getElementById('player-video')?.pause()"></div>
 		<div class="player-frame relative w-full max-w-6xl">
 			@PlayerEmpty()
+			@Timeline()
 		</div>
 	</div>
+}
+
+// Timeline is beside the open clip, or below it on a phone. app.js fills and moves it: whatever
+// is under the line plays.
+templ Timeline() {
+	<aside id="timeline" aria-label="This camera's clips by time" data-attr:data-seen="$seen" data-on:pick="@get('/clips/' + evt.detail + '/play')" hidden data-ignore-morph>
+		<div id="timeline-scroll" class="no-scrollbar" tabindex="0">
+			<ol id="moments"></ol>
+		</div>
+		<div class="timeline-now" aria-hidden="true"><span id="timeline-clock"></span></div>
+	</aside>
+}
+
+// Moments are the clips on the timeline, newest first. app.js spaces them by the time between.
+templ Moments(cards []Card, moreNewer, moreOlder bool) {
+	<ol data-newer?={ moreNewer } data-older?={ moreOlder }>
+		for _, c := range cards {
+			<li id={ "moment-" + id(c.ID) } data-clip={ id(c.ID) } data-at={ id(wallClock(c.RecordedAt)) } data-length={ id(c.Duration.Milliseconds()) } data-day={ dayLabel(c.RecordedAt) }>
+				<button type="button" class="moment" aria-label={ cardName(c) }>
+					<span class="moment-time">
+						if c.New {
+							<span class="moment-new" title="New"></span>
+						}
+						{ c.RecordedAt.Format("3:04 PM") }
+					</span>
+					<span class={ "moment-bar", momentColour(c) }></span>
+					<span class="moment-card">
+						<span class="moment-found">
+							for _, f := range found(c) {
+								if f.Text != searching {
+									<span class="tag">{ f.Text }</span>
+								}
+							}
+							if c.Duration > 0 {
+								<span class="text-xs tabular-nums text-soft">{ clock(c.Duration) }</span>
+							}
+						</span>
+						if c.Thumb != "" {
+							<img src={ thumbURL(c.Clip) } alt="" loading="lazy" decoding="async"/>
+						}
+					</span>
+				</button>
+			</li>
+		}
+	</ol>
 }
 
 templ PlayerEmpty() {

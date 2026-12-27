@@ -31,6 +31,8 @@ window.addEventListener("keydown", (e) => {
   else if (e.key === "k") click("btn-keep");
 });
 
+const calm = matchMedia("(prefers-reduced-motion: reduce)");
+
 // ---- boxes around people and things, drawn over the playing clip ----
 
 const colours = { person: "#34d399", vehicle: "#60a5fa", animal: "#fbbf24", motion: "#e879f9" };
@@ -58,7 +60,7 @@ document.addEventListener("boxes", async (e) => {
     const r = await fetch(`/clips/${clip}/tracks`);
     if (r.ok && tracksFor === clip) tracks = await r.json();
   } catch {}
-  if (e.detail === "opened" && tracksFor === clip) skipAhead(clip);
+  if (e.detail === "opened" && tracksFor === clip) { skipAhead(clip); showMoment(clip); }
 });
 
 // Start a clip just before the first thing worth seeing. A car may only be parking.
@@ -92,6 +94,7 @@ function draw() {
   requestAnimationFrame(draw);
   const v = document.getElementById("player-video"), c = document.getElementById("player-boxes");
   if (!v || !c || !open()) return;
+  follow();
   const W = v.clientWidth, H = v.clientHeight, dpr = window.devicePixelRatio || 1;
   if (c.width !== Math.round(W * dpr) || c.height !== Math.round(H * dpr)) {
     c.width = Math.round(W * dpr); c.height = Math.round(H * dpr);
@@ -121,6 +124,180 @@ function draw() {
     g.fillStyle = "#08090b"; g.fillText(t.label, x + 5, ty + 12);
   }
 }
+
+// ---- timeline: the camera's clips by time, newest on top ----
+
+// The line stays where it is and the clips slide under it. While a clip plays they follow it;
+// when someone scrolls, the clip that ends up under the line plays.
+const timeline = document.getElementById("timeline"), roll = document.getElementById("timeline-scroll");
+const moments = document.getElementById("moments"), timeNow = document.getElementById("timeline-clock");
+const LINE = 0.4; // how far down the line is, as in input.css
+let byHand = false, touching = false, rolled = 0, settle = 0, loading = false, coming = "";
+const rows = () => [...moments.children];
+const rowOf = (clip) => document.getElementById(`moment-${clip}`);
+const lineAt = () => roll.scrollTop + roll.clientHeight * LINE;
+const lengthOf = (row) => Math.max(Number(row.dataset.length), 1000);
+// A row's picture, top (its end) to bottom (its beginning), measured in the list.
+function span(row) {
+  const b = row.firstElementChild;
+  const top = moments.offsetTop + row.offsetTop + b.offsetTop;
+  return [top, top + b.offsetHeight];
+}
+
+// Leave room between clips for the time between them, and say when it was long or another day.
+function space() {
+  let above = null;
+  for (const row of rows()) {
+    const quiet = above ? Math.max(0, above.dataset.at - row.dataset.at - lengthOf(row)) / 60_000 : 0;
+    const newday = above && above.dataset.day !== row.dataset.day, hours = Math.floor(quiet / 60);
+    const note = newday ? row.dataset.day : hours ? (hours === 1 ? "1 hour quiet" : `${hours} hours quiet`) : "";
+    const gap = above ? Math.max(note ? 44 : 8, Math.min(96, 8 + 5 * Math.sqrt(quiet))) : 0;
+    row.style.paddingTop = `${gap}px`;
+    row.style.setProperty("--gap", `${gap}px`);
+    if (note) row.dataset.note = note; else delete row.dataset.note;
+    row.toggleAttribute("data-newday", Boolean(newday));
+    above = row;
+  }
+}
+
+async function getMoments(clip, side) {
+  const q = new URLSearchParams({ datastar: JSON.stringify({ seen: timeline.dataset.seen || "" }) });
+  if (side) q.set("side", side);
+  const r = await fetch(`/clips/${clip}/timeline?${q}`);
+  if (!r.ok) throw new Error(r.statusText);
+  const box = document.createElement("template");
+  box.innerHTML = await r.text();
+  return box.content.querySelector("ol");
+}
+
+// The clip that was just opened: mark it, and fetch the clips around it if they aren't here.
+async function showMoment(clip) {
+  coming = "";
+  if (!rowOf(clip)) {
+    try {
+      const list = await getMoments(clip);
+      if (document.getElementById("player-video")?.dataset.clip !== clip) return;
+      moments.replaceChildren(...list.children);
+      for (const side of ["newer", "older"]) timeline.toggleAttribute(`data-${side}`, side in list.dataset);
+    } catch { return; } // the player works without it
+    timeline.hidden = false;
+    space();
+    const row = rowOf(clip);
+    if (row) roll.scrollTop = rolled = span(row)[1] - roll.clientHeight * LINE;
+  }
+  for (const row of rows()) {
+    if (row.dataset.clip === clip) row.setAttribute("aria-current", "true"); else row.removeAttribute("aria-current");
+  }
+}
+
+// Fetch more before either end is reached.
+async function extendMoments() {
+  const all = rows(), v = lineAt();
+  if (loading || !all.length) return;
+  const side = v < span(all[0])[0] + 800 && "newer" in timeline.dataset ? "newer"
+    : v > span(all.at(-1))[1] - 800 && "older" in timeline.dataset ? "older" : "";
+  if (!side) return;
+  loading = true;
+  const end = side === "newer" ? all[0] : all.at(-1);
+  try {
+    const list = await getMoments(end.dataset.clip, side);
+    if (!end.isConnected) return; // another camera's clips by now
+    const before = span(end)[0];
+    if (side === "newer") moments.prepend(...list.children); else moments.append(...list.children);
+    timeline.toggleAttribute(`data-${side}`, side in list.dataset);
+    space();
+    const moved = span(end)[0] - before; // what was in view stays in view
+    if (moved) { roll.scrollTop += moved; rolled += moved; }
+  } catch {
+    timeline.removeAttribute(`data-${side}`); // don't keep asking
+  } finally {
+    loading = false;
+  }
+}
+
+function pickMoment(clip) {
+  if (clip === coming) return;
+  coming = clip;
+  timeline.dispatchEvent(new CustomEvent("pick", { detail: clip }));
+}
+
+// The clip under the line, or the closest one, and how far into it the line is (0 to 1).
+function underLine() {
+  const y = lineAt();
+  let best = null, off = Infinity;
+  for (const row of rows()) {
+    const [top, bottom] = span(row), d = Math.max(top - y, y - bottom, 0);
+    if (d < off) { off = d; best = [row, Math.min(1, Math.max(0, (bottom - y) / (bottom - top)))]; }
+  }
+  return best;
+}
+
+const clockText = (ms) => new Date(ms).toLocaleTimeString("en-US", { timeZone: "UTC", hour: "numeric", minute: "2-digit", second: "2-digit" });
+
+function settled() {
+  if (touching) return;
+  byHand = false;
+  rolled = roll.scrollTop;
+  const u = underLine(), v = document.getElementById("player-video");
+  if (u && v && u[0].dataset.clip !== v.dataset.clip) pickMoment(u[0].dataset.clip);
+}
+function hand() {
+  byHand = true;
+  clearTimeout(settle);
+  settle = setTimeout(settled, 250);
+}
+for (const kind of ["wheel", "touchmove"]) roll.addEventListener(kind, hand, { passive: true });
+roll.addEventListener("touchstart", () => { touching = true; hand(); }, { passive: true });
+for (const kind of ["touchend", "touchcancel"]) roll.addEventListener(kind, () => { touching = false; hand(); });
+roll.addEventListener("keydown", (e) => {
+  if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"].includes(e.key)) hand();
+});
+roll.addEventListener("scroll", () => {
+  if (!byHand) return;
+  hand();
+  extendMoments();
+  const u = underLine(), v = document.getElementById("player-video");
+  if (!u) return;
+  timeNow.textContent = clockText(Number(u[0].dataset.at) + u[1] * u[0].dataset.length);
+  if (v && u[0].dataset.clip === v.dataset.clip && v.duration > 0 && !v.seeking) v.currentTime = u[1] * v.duration;
+});
+moments.addEventListener("click", (e) => {
+  const row = e.target.closest("li");
+  if (!row) return;
+  clearTimeout(settle);
+  byHand = touching = false;
+  rolled = roll.scrollTop;
+  if (row.dataset.clip === document.getElementById("player-video")?.dataset.clip) document.getElementById("player-video").play().catch(() => {});
+  else pickMoment(row.dataset.clip);
+});
+
+// Called for every picture: keep the playing moment under the line.
+function follow() {
+  const v = document.getElementById("player-video");
+  if (!v || byHand || coming || timeline.hidden) return;
+  const row = rowOf(v.dataset.clip);
+  if (!row) return;
+  const part = v.duration > 0 ? v.currentTime / v.duration : 0, [top, bottom] = span(row);
+  const to = Math.max(0, bottom - (bottom - top) * part - roll.clientHeight * LINE);
+  rolled += calm.matches || Math.abs(to - rolled) < 0.5 ? to - rolled : (to - rolled) * 0.14;
+  if (Math.abs(roll.scrollTop - rolled) >= 0.5) roll.scrollTop = rolled;
+  const text = clockText(Number(row.dataset.at) + v.currentTime * 1000);
+  if (timeNow.textContent !== text) timeNow.textContent = text;
+}
+
+// A clip that plays is no longer new. Clips that get deleted leave the list by themselves.
+document.addEventListener("playing", (e) => {
+  if (e.target.id === "player-video") rowOf(e.target.dataset.clip)?.querySelector(".moment-new")?.remove();
+}, true);
+new MutationObserver(space).observe(moments, { childList: true });
+// Start afresh each time the player opens, with the clips of that moment.
+new MutationObserver(() => {
+  if (open()) return;
+  moments.replaceChildren();
+  timeline.hidden = true;
+  coming = "";
+}).observe(document.getElementById("player"), { attributes: true, attributeFilter: ["style"] });
+
 requestAnimationFrame(draw);
 
 // ---- phones ----
@@ -255,7 +432,6 @@ window.addEventListener("pagehide", hangUp);
 // ---- the clips: layouts, movement and selecting ----
 
 const clips = document.getElementById("clips");
-const calm = matchMedia("(prefers-reduced-motion: reduce)");
 const cards = () => [...clips.querySelectorAll(".clip-card")];
 const inView = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.bottom > 0 && r.top < innerHeight; };
 

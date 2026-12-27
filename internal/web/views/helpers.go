@@ -222,7 +222,7 @@ func found(c Card) (out []Tag) {
 			out = append(out, Tag{Text: capital(t)})
 		}
 		if c.Vision && c.Seen.Waiting() {
-			out = append(out, Tag{Text: "Searching…"})
+			out = append(out, Tag{Text: searching})
 		}
 		return out
 	}
@@ -271,6 +271,26 @@ func cardName(c Card) string {
 		s += ", " + t.Text
 	}
 	return s
+}
+
+// searching stands in for what is in a clip until that is known. The timeline leaves it out.
+const searching = "Searching…"
+
+// momentColour is the colour of a clip on the timeline: of the first thing spotted in it.
+func momentColour(c Card) string {
+	for _, f := range found(c) {
+		if f.Kind != "" {
+			return "track-" + f.Kind
+		}
+	}
+	return ""
+}
+
+// wallClock is the time on the clock where the server is, in milliseconds as if that were UTC.
+// The browser may be in another time zone and should show the same times as the page.
+func wallClock(t time.Time) int64 {
+	_, off := t.Zone()
+	return t.UnixMilli() + int64(off)*1000
 }
 
 // newsCount is how many clips someone has yet to watch.

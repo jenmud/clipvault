@@ -286,12 +286,17 @@ func (s *Store) ClipsByDevice(ctx context.Context, f Filter, device string, afte
 		ORDER BY recorded_at DESC, id DESC LIMIT ?`, device, ms, ms, after.ID, limit)
 }
 
+// Newer returns the clips from the same device that came right after c, the closest first.
+func (s *Store) Newer(ctx context.Context, f Filter, c Clip, limit int) ([]Clip, error) {
+	ms := c.RecordedAt.UnixMilli()
+	return s.collect(ctx, `SELECT `+clipCols+` FROM clips WHERE `+f.where()+` AND device = ?
+		AND (recorded_at > ? OR (recorded_at = ? AND id > ?))
+		ORDER BY recorded_at ASC, id ASC LIMIT ?`, c.Device, ms, ms, c.ID, limit)
+}
+
 // Neighbors returns the newer and older clip from the same device (either may be nil).
 func (s *Store) Neighbors(ctx context.Context, f Filter, c Clip) (newer, older *Clip, err error) {
-	ms := c.RecordedAt.UnixMilli()
-	n, err := s.collect(ctx, `SELECT `+clipCols+` FROM clips WHERE `+f.where()+` AND device = ?
-		AND (recorded_at > ? OR (recorded_at = ? AND id > ?))
-		ORDER BY recorded_at ASC, id ASC LIMIT 1`, c.Device, ms, ms, c.ID)
+	n, err := s.Newer(ctx, f, c, 1)
 	if err != nil {
 		return nil, nil, err
 	}

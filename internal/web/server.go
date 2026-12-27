@@ -94,6 +94,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /sse/live", s.live)
 	mux.HandleFunc("GET /devices/{slug}/more", s.more)
 	mux.HandleFunc("GET /clips/{id}/play", s.play)
+	mux.HandleFunc("GET /clips/{id}/timeline", s.timeline)
 	mux.HandleFunc("GET /media/{id}", s.media)
 	mux.HandleFunc("GET /thumbs/{id}", s.thumb)
 	mux.HandleFunc("GET /clips/{id}/tracks", s.tracks)
@@ -418,7 +419,7 @@ func (s *Server) pushAdded(ctx context.Context, sse *datastar.ServerSentEventGen
 
 func (s *Server) pushRemoved(ctx context.Context, sse *datastar.ServerSentEventGenerator, f store.Filter, ids []int64) error {
 	for _, id := range ids {
-		if err := sse.RemoveElementByID("clip-" + strconv.FormatInt(id, 10)); err != nil {
+		if err := sse.RemoveElementf("#clip-%d, #moment-%d", id, id); err != nil {
 			return err
 		}
 	}
@@ -710,6 +711,56 @@ func (s *Server) play(w http.ResponseWriter, r *http.Request) {
 	_ = sse.PatchElementTempl(views.PlayerBody(c, newer, older, tracks, s.cfg.Vision, s.user(r.Context()).Admin, about[c.ID].New))
 	_ = sse.MarshalAndPatchSignals(map[string]any{"open": true, "sure": false, "allTracks": false})
 	_ = sse.ExecuteScript(startAt(seenBy(r), tracks) + openBoxes)
+}
+
+// timelinePage is how many clips the timeline gets at a time, on each side.
+const timelinePage = 40
+
+// timeline lists the clips the same camera made around one: on both sides of it and itself,
+// or with ?side=newer or ?side=older only those beyond it. Newest first.
+func (s *Server) timeline(w http.ResponseWriter, r *http.Request) {
+	c, err := s.clip(r)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	ctx, f, side := r.Context(), seenBy(r), r.URL.Query().Get("side")
+	var clips []store.Clip
+	var moreNewer, moreOlder bool
+	if side != "older" {
+		if clips, err = s.store.Newer(ctx, f, c, timelinePage+1); err != nil {
+			s.fail(w, err)
+			return
+		}
+		if moreNewer = len(clips) > timelinePage; moreNewer {
+			clips = clips[:timelinePage]
+		}
+		slices.Reverse(clips)
+	}
+	if side == "" {
+		clips = append(clips, c)
+	}
+	if side != "newer" {
+		older, err := s.store.ClipsByDevice(ctx, f, c.Device, store.Cursor{At: c.RecordedAt, ID: c.ID}, timelinePage+1)
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		if moreOlder = len(older) > timelinePage; moreOlder {
+			older = older[:timelinePage]
+		}
+		clips = append(clips, older...)
+	}
+	cards, err := s.cards(ctx, clips)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	if err := views.Moments(cards, moreNewer, moreOlder).Render(ctx, w); err != nil {
+		s.log.Warn("timeline", "err", err)
+	}
 }
 
 // startAt makes the player open a clip at the picture it was picked by, if any.
