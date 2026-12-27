@@ -1,0 +1,236 @@
+package ghome
+
+import (
+	"context"
+	"crypto/x509"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+func field(n uint64, b string) string {
+	return string(binary.AppendUvarint(binary.AppendUvarint(nil, n<<3|2), uint64(len(b)))) + b
+}
+
+func device(home, id, name, model, trait string) string {
+	return field(7, field(1, field(1, home)+field(2, field(1, "p")+field(2, id)))+field(4, name)+field(7, "action.devices.traits.OnOff")+field(7, trait)+field(17, field(2, model)))
+}
+
+type fake struct {
+	t                *testing.T
+	events           []Event
+	broken           map[int64]bool // clips that can't be fetched
+	denied           bool
+	downloads, homes int
+}
+
+const camera = "action.devices.traits.CameraStream"
+
+func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	switch {
+	case r.URL.Path == "/auth":
+		if r.TLS.NegotiatedProtocol != "" || r.ProtoMajor != 1 {
+			f.t.Error("the sign-in offered HTTP/2, which Google refuses")
+		}
+		switch {
+		case f.denied:
+			w.WriteHeader(403)
+			fmt.Fprint(w, "Error=BadAuthentication\n")
+		case r.FormValue("Token") == "oauth2_4/cookie" && r.FormValue("service") == "ac2dm" && len(r.FormValue("androidId")) == 16:
+			fmt.Fprint(w, "Token=aas_et/key=\nEmail=x\n")
+		case r.FormValue("EncryptedPasswd") == "aas_et/key=" && strings.HasPrefix(r.FormValue("service"), "oauth2:"):
+			fmt.Fprint(w, "Auth=for "+r.FormValue("service")+"\n")
+		default:
+			fmt.Fprint(w, "Error=BadAuthentication\n")
+		}
+	case strings.HasSuffix(r.URL.Path, "/GetHomeGraph"):
+		f.homes++
+		if r.Header.Get("Authorization") != "Bearer for "+homeScope || r.ProtoMajor != 2 {
+			f.t.Error("bad call for the list of cameras:", r.Proto, r.Header)
+		}
+		w.Header().Set("Content-Type", "application/grpc")
+		w.Header().Set("Trailer", "Grpc-Status")
+		msg := "\x08\x05" + field(2, field(1, "home")+
+			device("a", "DEVICE_one", "Front door", "Nest Cam", camera)+device("b", "old", "Kitchen", "Nest Cam IQ", camera)+
+			device("c", "lamp", "Lamp", "Bulb", "x")+device("d", "DEVICE_tv", "Other camera", "Acme", camera))
+		w.Write(append(binary.BigEndian.AppendUint32([]byte{0}, uint32(len(msg))), msg...))
+		w.Header().Set("Grpc-Status", "0")
+	case strings.HasSuffix(r.URL.Path, "/GetTraits"):
+		if b, _ := io.ReadAll(r.Body); string(b) != `[[["b"]]]` {
+			f.t.Errorf("asked for %s", b)
+		}
+		fmt.Fprint(w, `[["x",["https://nest-camera-frontend.googleapis.com/dashmanifest/namespace/nest-phoenix-prod/device/DEVICE_two?x"]]]`)
+	case strings.HasPrefix(r.URL.Path, "/dashmanifest/"):
+		if r.Header.Get("Authorization") != "Bearer for "+nestScope {
+			f.t.Error("wrong key for video")
+		}
+		from, err := time.Parse(time.RFC3339, r.FormValue("start_time"))
+		if err != nil {
+			f.t.Error(err)
+		}
+		fmt.Fprint(w, `<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011">`)
+		for _, e := range f.events {
+			if strings.HasSuffix(r.URL.Path, "DEVICE_one") && !e.Start.Before(from) {
+				fmt.Fprintf(w, `<Period programDateTime="%s" duration="PT%.3fS"><AdaptationSet/></Period>`, e.Start.UTC().Format("2006-01-02T15:04:05.000Z"), e.Length.Seconds())
+			}
+		}
+		fmt.Fprint(w, `</MPD>`)
+	case strings.HasPrefix(r.URL.Path, "/mp4clip/"):
+		f.downloads++
+		at, _ := strconv.ParseInt(r.FormValue("start_time"), 10, 64)
+		if f.broken[at] {
+			http.Error(w, "no", 404)
+			return
+		}
+		fmt.Fprintf(w, "\x00\x00\x00\x18ftypisom%d-%s", at, r.FormValue("end_time"))
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func start(t *testing.T) (*fake, func(Account) *Client) {
+	f := &fake{t: t, broken: map[int64]bool{}}
+	srv := httptest.NewUnstartedServer(f)
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	return f, func(a Account) *Client {
+		c := New(a)
+		c.AuthURL, c.HomeURL, c.TraitsURL, c.VideoURL = srv.URL+"/auth", srv.URL, srv.URL, srv.URL
+		roots := x509.NewCertPool()
+		roots.AddCert(srv.Certificate())
+		c.auth.Transport.(*http.Transport).TLSClientConfig.RootCAs = roots
+		c.http = srv.Client()
+		return c
+	}
+}
+
+type memory map[string]string
+
+func (m memory) Setting(_ context.Context, k string) (string, error) { return m[k], nil }
+func (m memory) SetSetting(_ context.Context, k, v string) error     { m[k] = v; return nil }
+
+func TestSignIn(t *testing.T) {
+	_, connect := start(t)
+	c := connect(Account{})
+	if err := c.SignIn(t.Context(), "x@example.com", "wrong"); err == nil || !strings.Contains(err.Error(), "BadAuthentication") {
+		t.Fatal(err)
+	}
+	if err := c.SignIn(t.Context(), " x@example.com\n", "oauth2_4/cookie\n"); err != nil {
+		t.Fatal(err)
+	}
+	if c.Account.Email != "x@example.com" || c.Account.Token != "aas_et/key=" {
+		t.Fatalf("%+v", c.Account)
+	}
+	cams, err := c.Cameras(t.Context())
+	if want := "[{DEVICE_one Front door} {DEVICE_two Kitchen}]"; err != nil || fmt.Sprint(cams) != want {
+		t.Fatal(cams, err)
+	}
+}
+
+func TestSync(t *testing.T) {
+	f, connect := start(t)
+	ctx, m, root := t.Context(), memory{}, t.TempDir()
+	saved := 0
+	s := &Sync{Settings: m, Root: root, Folder: strings.ToLower, New: connect, Log: slog.New(slog.DiscardHandler), Saved: func() { saved++ }}
+	once := func(files int) {
+		t.Helper()
+		if err := s.Once(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := filepath.Glob(root + "/*/*"); len(got) != files {
+			t.Fatalf("%d files, want %d: %q", len(got), files, got)
+		}
+	}
+	once(0)
+	if f.homes != 0 {
+		t.Fatal("asked Google without a sign-in")
+	}
+	if err := Save(ctx, m, Account{"x@example.com", "aas_et/key=", "0123456789abcdef"}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Truncate(time.Millisecond)
+	a, b := Event{now.Add(-3 * time.Hour), 30500 * time.Millisecond}, Event{now.Add(-2 * time.Hour), 30 * time.Minute}
+	f.events = []Event{{now.Add(-48 * time.Hour), time.Minute}, a, b, {now.Add(-40 * time.Second), 10 * time.Second}}
+	once(2) // not the one from two days ago, nor the one that may go on
+	path := filepath.Join(root, "front door", a.Start.Format("20060102-150405")+"_google.mp4")
+	if got, err := os.ReadFile(path); err != nil || !strings.HasSuffix(string(got), fmt.Sprintf("ftypisom%d-%d", a.Start.UnixMilli(), a.End().UnixMilli())) {
+		t.Fatalf("%q %v", got, err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(root, "front door", b.Start.Format("20060102-150405")+"_google.mp4")); !strings.HasSuffix(string(got), fmt.Sprint(b.Start.Add(longest).UnixMilli())) {
+		t.Errorf("the long clip isn't cut: %q", got)
+	}
+	if saved != 1 {
+		t.Error("nobody was told")
+	}
+
+	os.Remove(path) // deleted by the user, so it stays away, also after a restart
+	s = &Sync{Settings: m, Root: root, Folder: strings.ToLower, New: connect, Log: s.Log}
+	once(1)
+	if f.downloads != 2 {
+		t.Error("fetched again:", f.downloads)
+	}
+
+	// One clip that fails doesn't stop the others, and is given up in the end.
+	bad, good := Event{now.Add(-time.Hour), time.Minute}, Event{now.Add(-30 * time.Minute), time.Minute}
+	f.broken[bad.Start.UnixMilli()] = true
+	f.events = append(f.events, bad, good)
+	for range attempts - 1 {
+		if err := s.Once(ctx); err == nil || !strings.Contains(err.Error(), "404") {
+			t.Fatal(err)
+		}
+	}
+	once(2)
+	n := f.downloads
+	once(2)
+	if f.downloads != n {
+		t.Error("still trying")
+	}
+
+	f.denied = true
+	s.client = nil
+	if err := s.Once(ctx); !errors.Is(err, ErrSignIn) || strings.Contains(err.Error(), "aas_et") {
+		t.Fatal(err)
+	}
+	if err := Save(ctx, m, Account{}); err != nil || strings.Contains(m[accountKey], "aas_et") {
+		t.Fatal("the key is still there", err)
+	}
+	once(2)
+}
+
+func TestDriveAway(t *testing.T) {
+	f, connect := start(t)
+	m := memory{}
+	Save(t.Context(), m, Account{"x@example.com", "aas_et/key=", "0123456789abcdef"})
+	s := &Sync{Settings: m, Root: "/nowhere", Folder: strings.ToLower, New: connect, Check: func() error { return errors.New("away") }}
+	if err := s.Once(t.Context()); err != nil || f.homes != 0 {
+		t.Fatal(err, f.homes)
+	}
+}
+
+func TestIsoDuration(t *testing.T) {
+	for s, want := range map[string]time.Duration{"PT1M30.5S": 90500 * time.Millisecond, "PT2H": 2 * time.Hour, "P1DT1S": 24*time.Hour + time.Second, "PT0S": 0} {
+		if got, ok := isoDuration(s); !ok || got != want {
+			t.Error(s, got, ok)
+		}
+	}
+	if _, ok := isoDuration("90"); ok {
+		t.Error("90 is not a length")
+	}
+}
+
+// Whatever Google sends must not crash ClipVault.
+func FuzzFields(f *testing.F) {
+	f.Add([]byte(device("a", "b", "c", "d", "e")))
+	f.Fuzz(func(t *testing.T, b []byte) { text(b, 7, 1, 2); fields(b, 4) })
+}

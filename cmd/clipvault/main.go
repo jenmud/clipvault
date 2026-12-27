@@ -4,6 +4,7 @@
 //	clipvault password                 set the password for the web page
 //	clipvault testalert                send a test message to your phone or webhook
 //	clipvault connect                  sign in to Google and list the cameras
+//	clipvault google                   also fetch the clips Google recorded (unofficial)
 //	clipvault record "Front Door" 15s  save one clip now, to test the setup
 //	clipvault import -move [folder]    move clips into the database (with CLIPVAULT_STORAGE=database)
 //	clipvault export folder            write the clips in the database out as files
@@ -51,11 +52,11 @@ func main() {
 		os.Args = append(os.Args[:1], os.Args[2:]...)
 	}
 	do, ok := map[string]func(*slog.Logger) error{
-		"": run, "connect": connect, "record": recordOnce, "analyze": analyze, "password": password, "user": users, "testalert": testAlert,
+		"": run, "connect": connect, "google": google, "record": recordOnce, "analyze": analyze, "password": password, "user": users, "testalert": testAlert,
 		"import": importClips, "export": exportClips, "backup": backup,
 	}[cmd]
 	if !ok {
-		fmt.Fprintf(os.Stderr, "clipvault: there is no command %q; try password, user, testalert, connect, record, import, export, backup or analyze\n", cmd)
+		fmt.Fprintf(os.Stderr, "clipvault: there is no command %q; try password, user, testalert, connect, google, record, import, export, backup or analyze\n", cmd)
 		os.Exit(2)
 	}
 	if err := do(log); err != nil {
@@ -130,11 +131,13 @@ func run(log *slog.Logger) error {
 		log.Info("nest recording is off: set CLIPVAULT_NEST_* to turn it on")
 	}
 
+	gsync := newSync(cfg, db, dir, box, log)
+	go gsync.Run(ctx)
 	k := &keeper{cfg: cfg, dir: dir, db: db, purger: purger, status: rec.Status, started: time.Now(), log: log}
 	go k.limit(ctx, newClips(ctx, broker))
 	go k.clean(ctx)
 	monitor := &health.Monitor{
-		Checks: []func(context.Context) []health.Problem{k.storage, k.cameras}, Store: db, Log: log,
+		Checks: []func(context.Context) []health.Problem{k.storage, k.cameras, googleClips(gsync)}, Store: db, Log: log,
 		Changed: func() { broker.Publish(events.Event{Kind: events.Status}) },
 	}
 	if cfg.Alerts.Enabled() {

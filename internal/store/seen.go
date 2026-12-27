@@ -36,8 +36,9 @@ func (s Seen) Waiting() bool { return s.State == seenNot || s.State == seenAgain
 // still is the condition for clips in which nothing moves. Those that someone recorded by hand or
 // keeps don't count, nor do those a doorbell or a sound set off: there the picture isn't the point.
 // Nor do those Google saw a person in: the clip starts seconds later, when they may have left.
+// Clips fetched from Google always show.
 // A clip that waits for a better search doesn't either, until that is done.
-const still = `(seen = 1 AND kept = 0 AND filename NOT GLOB '*_manual.*' AND filename NOT GLOB '*_sound.*' AND filename NOT GLOB '*_doorbell.*' AND filename NOT GLOB '*_person.*'
+const still = `(seen = 1 AND kept = 0 AND filename NOT GLOB '*_manual.*' AND filename NOT GLOB '*_sound.*' AND filename NOT GLOB '*_doorbell.*' AND filename NOT GLOB '*_person.*' AND filename NOT GLOB '*_google.*'
 	AND NOT EXISTS (SELECT 1 FROM tracks WHERE tracks.clip_id = clips.id))`
 
 // Filter narrows the library. The zero value shows everything but clips in which nothing moves.

@@ -216,7 +216,9 @@ type Tag struct{ Kind, Text string }
 func found(c Card) (out []Tag) {
 	t := c.Trigger()
 	if !c.Seen.Done() {
-		if t != "" {
+		if t == "google" {
+			out = append(out, Tag{Text: "From Google"})
+		} else if t != "" {
 			out = append(out, Tag{Text: capital(t)})
 		}
 		if c.Vision && c.Seen.Waiting() {
@@ -224,7 +226,9 @@ func found(c Card) (out []Tag) {
 		}
 		return out
 	}
-	if t == "doorbell" || t == "manual" {
+	if t == "google" {
+		out = append(out, Tag{Text: "From Google"})
+	} else if t == "doorbell" || t == "manual" {
 		out = append(out, Tag{Text: capital(t)})
 	}
 	for _, s := range c.Spots {
@@ -242,7 +246,7 @@ func found(c Card) (out []Tag) {
 			out = append(out, Tag{Text: capital(t)})
 		} else if t == "person" { // they left before the clip began
 			out = append(out, Tag{Text: "Google: person"})
-		} else if t != "manual" && t != "doorbell" {
+		} else if t != "manual" && t != "doorbell" && t != "google" {
 			out = append(out, Tag{Text: "No movement"})
 		}
 	}

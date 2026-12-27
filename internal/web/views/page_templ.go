@@ -2763,7 +2763,7 @@ func PlayerFound(c store.Clip, tracks []store.Track, vision bool) templ.Componen
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-		} else if vision && c.Seen.Done() && c.Trigger() != "manual" && c.Trigger() != "sound" {
+		} else if vision && c.Seen.Done() && c.Trigger() != "manual" && c.Trigger() != "sound" && c.Trigger() != "google" {
 			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 244, "<div class=\"border-b border-amber-400/20 bg-amber-400/10 px-4 py-3 sm:px-5\"><p class=\"text-sm font-semibold text-amber-200\">Nothing moves in this clip</p><p class=\"mt-0.5 text-xs text-amber-100/70\">Recording starts about 10 seconds after the camera sees something. Whatever set this off had probably gone by then.</p></div>")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err

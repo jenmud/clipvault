@@ -48,6 +48,7 @@ store → events.Broker → web (SSE to browsers), vision.Worker, size limit
 | Package | Job |
 |---|---|
 | `nest` | Google SDM API, Pub/Sub events, WebRTC and RTSP streams |
+| `ghome` | copies the clips Google recorded, through the unofficial interface of the Google Home app; off without a sign-in |
 | `recorder`, `rtpmedia`, `mp4` | event → stream → fragmented MP4 |
 | `scanner` | index the recordings folder; camera and time are parsed from the path |
 | `store` | all SQL: clips, tracks and faces, blobs, settings |

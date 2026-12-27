@@ -169,9 +169,9 @@ func (r *Recorder) refreshCameras(ctx context.Context) error {
 	dirs := map[string]bool{}
 	cams := map[string]camera{}
 	for _, c := range list {
-		dir := folder(c.Name)
+		dir := Folder(c.Name)
 		for n := 2; dirs[dir]; n++ {
-			dir = fmt.Sprintf("%s_%d", folder(c.Name), n)
+			dir = fmt.Sprintf("%s_%d", Folder(c.Name), n)
 		}
 		dirs[dir] = true
 		cams[c.ID] = camera{Camera: c, dir: dir}
@@ -199,8 +199,8 @@ func (r *Recorder) refreshCameras(ctx context.Context) error {
 
 var notWord = regexp.MustCompile(`[^\p{L}\p{N}]+`)
 
-// folder turns "Front Door" into "front_door".
-func folder(name string) string {
+// Folder turns "Front Door" into "front_door".
+func Folder(name string) string {
 	s := strings.Trim(notWord.ReplaceAllString(strings.ToLower(name), "_"), "_")
 	if strings.Trim(s, "0123456789_") == "" { // the scanner reads all-digit folders as dates
 		s = strings.TrimSuffix("camera_"+s, "_")
@@ -492,7 +492,7 @@ func (r *Recorder) Once(ctx context.Context, name string, length time.Duration) 
 	}
 	var names []string
 	for _, c := range r.cams {
-		if strings.EqualFold(c.Name, name) || c.dir == folder(name) {
+		if strings.EqualFold(c.Name, name) || c.dir == Folder(name) {
 			r.opt.Length = length
 			now := time.Now()
 			path, _, err := r.record(ctx, c, &session{trigger: nest.Manual, wake: make(chan struct{}, 1)}, now)

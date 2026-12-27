@@ -363,7 +363,7 @@ func extend(ctx context.Context, f *feed) error {
 // wantsPreroll reports whether the settings name this camera.
 func (o Options) wantsPreroll(c camera) bool {
 	return o.Preroll > 0 && slices.ContainsFunc(o.PrerollCameras, func(n string) bool {
-		return strings.EqualFold(n, "all") || strings.EqualFold(n, c.Name) || folder(n) == c.dir
+		return strings.EqualFold(n, "all") || strings.EqualFold(n, c.Name) || Folder(n) == c.dir
 	})
 }
 
@@ -382,7 +382,7 @@ func (r *Recorder) keepWarm(ctx context.Context) {
 	}
 	found := map[string]bool{"all": true}
 	for id, c := range r.cams {
-		found[folder(c.Name)], found[c.dir] = true, true
+		found[Folder(c.Name)], found[c.dir] = true, true
 		if r.warm[id] != nil || !r.opt.wantsPreroll(c) {
 			continue
 		}
@@ -394,7 +394,7 @@ func (r *Recorder) keepWarm(ctx context.Context) {
 		go func() { defer r.wg.Done(); w.run(wctx) }()
 	}
 	for _, n := range r.opt.PrerollCameras {
-		if !found[folder(n)] {
+		if !found[Folder(n)] {
 			r.log.Warn("CLIPVAULT_PREROLL_CAMERAS names a camera that Google doesn't list", "name", n)
 		}
 	}

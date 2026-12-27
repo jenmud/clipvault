@@ -41,7 +41,7 @@ func (c Clip) DeviceName() string { return DeviceName(c.Device) }
 func (c Clip) Trigger() string {
 	stem := strings.TrimSuffix(c.Filename, filepath.Ext(c.Filename))
 	switch t := stem[strings.LastIndexByte(stem, '_')+1:]; t {
-	case "person", "motion", "doorbell", "sound", "manual":
+	case "person", "motion", "doorbell", "sound", "manual", "google":
 		return t
 	}
 	return ""
