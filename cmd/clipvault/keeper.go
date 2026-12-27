@@ -151,11 +151,15 @@ func (k *keeper) cameras(ctx context.Context) (out []health.Problem) {
 	if st.State == recorder.Off {
 		return nil
 	}
+	lost := "Nothing is being recorded."
+	if !st.On {
+		lost = "Watching live doesn't work until then."
+	}
 	if st.SignIn {
-		return []health.Problem{{Key: "google", Title: "Signed out of Google", Text: "Nothing is being recorded. Run `clipvault connect` to sign in again."}}
+		return []health.Problem{{Key: "google", Title: "Signed out of Google", Text: lost + " Run `clipvault connect` to sign in again."}}
 	}
 	if st.Offline != "" {
-		return []health.Problem{{Key: "google", Title: "Can't reach Google", Text: sentence(st.Offline) + " Nothing is being recorded.", Grace: 10 * time.Minute}}
+		return []health.Problem{{Key: "google", Title: "Can't reach Google", Text: sentence(st.Offline) + " " + lost, Grace: 10 * time.Minute}}
 	}
 	if k.cfg.InDatabase || k.dir.Check() == nil { // otherwise every clip fails, for a reason that is already reported
 		for name, why := range st.Failing {

@@ -22,7 +22,10 @@ templ Page(vm LibraryVM) {
 			<header class="wrap pt-8 sm:pt-16">
 				<div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
 					<h1 class="headline">Recordings</h1>
-					@StatusPill(vm.Status, len(vm.Problems) > 0)
+					<div class="flex flex-wrap items-center gap-3">
+						@RecordSwitch(vm.Status, vm.Admin)
+						@StatusPill(vm.Status, len(vm.Problems) > 0)
+					</div>
 				</div>
 				@Problems(vm.Problems)
 				@WhatsNew(vm.Seen, vm.News, vm.Vision)
@@ -167,7 +170,7 @@ templ LiveBar(cams []recorder.LiveCamera) {
 							{ c.Name }
 						</button>
 					} else {
-						<button type="button" class="chip" disabled title="Browsers can't play this older camera's stream. Its clips are recorded as usual.">{ c.Name }</button>
+						<button type="button" class="chip" disabled title="Browsers can't play this older camera's stream. It can still record clips.">{ c.Name }</button>
 					}
 				}
 			</div>
@@ -227,12 +230,26 @@ templ DeleteButton(c store.Clip) {
 	</div>
 }
 
+// RecordSwitch turns ClipVault's own recording on and off. It shows what the server says, so it
+// doesn't move if that fails.
+templ RecordSwitch(s recorder.Status, admin bool) {
+	<div id="recording">
+		if admin && s.State != recorder.Off && s.State != "" {
+			<div class="flex min-h-11 items-center gap-2.5" title="When a camera sees something, ClipVault records it itself. Clips from Google are fetched either way.">
+				<span id="recording-label" class="text-sm font-medium">Record events</span>
+				<button type="button" role="switch" class="switch" aria-labelledby="recording-label" aria-checked={ strconv.FormatBool(s.On) } data-on:click={ recordAction(s.On) }></button>
+			</div>
+		}
+	</div>
+}
+
 // StatusPill says what ClipVault is doing. With a problem on the page, a calm green light would mislead.
 templ StatusPill(s recorder.Status, trouble bool) {
 	{{ trouble = trouble && (s.State == recorder.Off || s.State == recorder.Listening) }}
 	<div id="status" role="status" class="flex max-w-full items-center gap-2 rounded-full bg-fill px-3.5 py-1.5 text-sm font-medium text-soft">
 		<span class={ "size-2 shrink-0 rounded-full",
-			templ.KV("bg-green", !trouble && (s.State == recorder.Off || s.State == recorder.Listening)),
+			templ.KV("bg-green", !trouble && (s.State == recorder.Off || s.State == recorder.Listening && s.On)),
+			templ.KV("bg-soft", !trouble && s.State == recorder.Listening && !s.On),
 			templ.KV("animate-pulse bg-soft", s.State == recorder.Connecting),
 			templ.KV("animate-pulse bg-red-500", s.State == recorder.Recording),
 			templ.KV("bg-amber-500", s.State == recorder.Failed || trouble) }></span>

@@ -30,10 +30,21 @@ func newSync(cfg config.Config, db *store.Store, dir *library.Folder, box *vault
 	return s
 }
 
-func googleClips(s *ghome.Sync) func(context.Context) []health.Problem {
-	return func(context.Context) []health.Problem {
+func googleClips(s *ghome.Sync, status func() recorder.Status) func(context.Context) []health.Problem {
+	return func(ctx context.Context) []health.Problem {
+		st := status()
 		if p := s.Problem(); p != "" {
-			return []health.Problem{{Key: "google clips", Title: "Can't fetch Google's clips", Text: sentence(p) + " ClipVault's own recordings go on.", Grace: 30 * time.Minute}}
+			next := " ClipVault's own recordings go on."
+			if !st.On {
+				next = " Nothing new is being saved: Record events is off."
+			}
+			return []health.Problem{{Key: "google clips", Title: "Can't fetch Google's clips", Text: sentence(p) + next, Grace: 30 * time.Minute}}
+		}
+		if st.State == recorder.Off || st.On {
+			return nil
+		}
+		if a, err := ghome.Load(ctx, s.Settings); err == nil && a.Token == "" {
+			return []health.Problem{{Key: "no clips", Title: "No clips are being saved", Text: "Turn on Record events at the top of the page, or run `clipvault google` to fetch the clips Google records.", Grace: time.Minute}}
 		}
 		return nil
 	}

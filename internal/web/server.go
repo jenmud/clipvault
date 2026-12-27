@@ -108,6 +108,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /schedule", s.admin(s.schedulePage))
 	mux.HandleFunc("POST /schedule", s.admin(s.saveSchedule))
 	mux.HandleFunc("POST /schedule/run", s.admin(s.cleanNow))
+	mux.HandleFunc("POST /recording", s.admin(s.recording))
 	mux.HandleFunc("POST /live/{camera}/start", s.liveCall(s.liveStart))
 	mux.HandleFunc("POST /live/{camera}/extend", s.liveCall(s.liveExtend))
 	mux.HandleFunc("POST /live/{camera}/stop", s.liveCall(s.liveStop))
@@ -253,7 +254,7 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := s.pushStatus(sse); err != nil {
+	if err := s.pushStatus(r.Context(), sse); err != nil {
 		return
 	}
 	keepalive := time.NewTicker(25 * time.Second)
@@ -284,7 +285,7 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 			case events.Watched:
 				err = s.pushWatched(r.Context(), sse, f, ev)
 			case events.Status:
-				err = s.pushStatus(sse)
+				err = s.pushStatus(r.Context(), sse)
 			default:
 				err = s.pushRefresh(r.Context(), sse, f)
 			}
@@ -295,11 +296,14 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) pushStatus(sse *datastar.ServerSentEventGenerator) error {
+func (s *Server) pushStatus(ctx context.Context, sse *datastar.ServerSentEventGenerator) error {
 	if err := sse.PatchElementTempl(views.Problems(s.wrong())); err != nil {
 		return err
 	}
 	if err := sse.PatchElementTempl(views.LiveBar(s.liveCameras())); err != nil {
+		return err
+	}
+	if err := sse.PatchElementTempl(views.RecordSwitch(s.status(), s.user(ctx).Admin)); err != nil {
 		return err
 	}
 	return sse.PatchElementTempl(views.StatusPill(s.status(), len(s.wrong()) > 0))

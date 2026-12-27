@@ -254,6 +254,7 @@ func setup(t *testing.T) (*google, *Recorder, string) {
 	r := New(Options{Root: root, Length: 4 * time.Second, Max: 7 * time.Second,
 		Triggers: map[nest.Trigger]bool{nest.Person: true, nest.Motion: true}},
 		n, m, events.NewBroker(), slog.New(slog.NewTextHandler(testWriter{t}, nil)))
+	r.SetRecording(true)
 	return g, r, root
 }
 

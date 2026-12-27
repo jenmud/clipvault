@@ -367,18 +367,26 @@ func (o Options) wantsPreroll(c camera) bool {
 	})
 }
 
-// keepWarm starts and stops streams to match the cameras Google lists.
-func (r *Recorder) keepWarm(ctx context.Context) {
+// keepWarm starts and stops streams to match the cameras Google lists and the switch for recording.
+func (r *Recorder) keepWarm() {
 	if r.opt.Preroll <= 0 {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	ctx := r.ctx
+	if ctx == nil || len(r.cams) == 0 { // not started, stopping, or yet to hear which cameras there are
+		return
+	}
 	for id, w := range r.warm {
-		if c, ok := r.cams[id]; !ok || !r.opt.wantsPreroll(c) {
+		c, ok := r.cams[id]
+		if !ok || !r.opt.wantsPreroll(c) || (!r.on && r.active[id] == nil) {
 			w.stop()
 			delete(r.warm, id)
 		}
+	}
+	if !r.on {
+		return
 	}
 	found := map[string]bool{"all": true}
 	for id, c := range r.cams {

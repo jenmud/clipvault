@@ -1,8 +1,9 @@
 # ClipVault
 
-Records Google Nest cameras when they see something, and shows the clips on a web page. One file, with the page, the detection models and ffmpeg inside. No Home Assistant needed.
+Fetches the clips Google Nest cameras recorded, records its own if you want, and shows the clips on a web page. One file, with the page, the detection models and ffmpeg inside. No Home Assistant needed.
 
-- **Records by itself** on a Nest person, motion or doorbell event
+- **Fetches the clips Google recorded**, every two minutes
+- **Records by itself** on a Nest person, motion or doorbell event, once you turn on *Record events*
 - **Finds people, faces, vehicles and animals** in each clip, on your own machine
 - Clips by camera, newest first, updating live; full-screen player with a **timeline** of that camera to scroll through; **live view** with sound
 - Clips you haven't watched are marked **New**, for each user separately, and every clip says what was spotted in it
@@ -108,10 +109,14 @@ If you already have a Device Access project and OAuth client from Home Assistant
    ```bash
    ./bin/clipvault connect                  # sign-in link, then lists your cameras
    ./bin/clipvault record "Front Door" 15s  # one test clip
-   ./bin/clipvault                          # records by itself from now on
+   ./bin/clipvault
    ```
 
-**Nothing recorded?** Run with `CLIPVAULT_DEBUG=1` and walk past a camera. If you see `waiting for camera events` and nothing else, Google isn't sending events: check the topic in the Device Access Console and that the camera detects people in the Google Home app.
+7. Choose where clips come from. You can use both.
+   - **From Google:** see [Fetching Google's own clips](#fetching-googles-own-clips).
+   - **Its own:** an admin turns on *Record events* at the top of the page. It is off until then, takes effect at once and is remembered. Live view works either way.
+
+**Nothing recorded?** Check that *Record events* is on. Then run with `CLIPVAULT_DEBUG=1` and walk past a camera. If you see `waiting for camera events` and nothing else, Google isn't sending events: check the topic in the Device Access Console and that the camera detects people in the Google Home app.
 
 ## Starting clips before the event
 
@@ -122,7 +127,7 @@ CLIPVAULT_PREROLL=3s
 CLIPVAULT_PREROLL_CAMERAS="Front door camera, Backyard camera"
 ```
 
-This keeps those cameras' streams open all day, with the last seconds in memory. Name only cameras that are plugged in: it drains a battery. Each uses about 20 GB of internet data a day at 2 Mbit/s. If a stream can't be kept open, that camera starts late again and the log says why. In the log, `clip_starts_after_event` should be negative.
+This only works while *Record events* is on. It keeps those cameras' streams open all day, with the last seconds in memory. Name only cameras that are plugged in: it drains a battery. Each uses about 20 GB of internet data a day at 2 Mbit/s. If a stream can't be kept open, that camera starts late again and the log says why. In the log, `clip_starts_after_event` should be negative.
 
 ## Fetching Google's own clips
 

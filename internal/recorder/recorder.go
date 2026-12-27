@@ -40,6 +40,10 @@ const (
 	relist     = time.Hour        // pick up new or renamed cameras
 )
 
+// Setting is where the switch for recording is kept: "1" is on. Without it recording is off, and the
+// clips come from Google.
+const Setting = "recording"
+
 type State string
 
 const (
@@ -53,6 +57,7 @@ const (
 // Status is what the page header shows.
 type Status struct {
 	State   State
+	On      bool // events start a clip
 	Cameras int
 	Active  []string // cameras recording now
 	Problem string
@@ -73,6 +78,8 @@ type Recorder struct {
 	wg     sync.WaitGroup
 
 	mu      sync.Mutex
+	on      bool            // events start a clip; without it cameras can only be watched
+	ctx     context.Context // while Run runs
 	cams    map[string]camera
 	active  map[string]*session
 	retryAt map[string]time.Time
@@ -111,7 +118,15 @@ func New(opt Options, n *nest.Client, m *media.Tools, b *events.Broker, log *slo
 
 // Run listens for events until ctx ends, then waits for clips in progress to be saved.
 func (r *Recorder) Run(ctx context.Context) {
-	defer r.wg.Wait()
+	r.mu.Lock()
+	r.ctx = ctx
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		r.ctx = nil // nothing new starts while waiting
+		r.mu.Unlock()
+		r.wg.Wait()
+	}()
 	if r.opt.Check == nil || r.opt.Check() == nil {
 		r.salvage()
 	}
@@ -125,7 +140,7 @@ func (r *Recorder) Run(ctx context.Context) {
 					return err
 				}
 				listed = time.Now()
-				r.keepWarm(ctx)
+				r.keepWarm()
 			}
 			if healthy {
 				r.setOnline() // the pull below can sit quietly for a minute
@@ -225,6 +240,10 @@ func (r *Recorder) handle(ctx context.Context, e nest.Event) {
 	now := time.Now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if !r.on {
+		ignore("recording is switched off")
+		return
+	}
 	cam, ok := r.cams[e.Device]
 	if !ok {
 		ignore("not one of the listed cameras")
@@ -255,6 +274,20 @@ func (r *Recorder) handle(ctx context.Context, e nest.Event) {
 	r.begin(ctx, cam, e)
 }
 
+// SetRecording switches recording on events on or off. A clip in progress is finished either way.
+func (r *Recorder) SetRecording(on bool) {
+	r.mu.Lock()
+	r.on = on
+	if !on { // nothing would clear these
+		clear(r.failed)
+		clear(r.fails)
+		clear(r.retryAt)
+	}
+	r.mu.Unlock()
+	r.keepWarm()
+	r.changed()
+}
+
 // begin records a clip in the background. The caller holds r.mu.
 func (r *Recorder) begin(ctx context.Context, cam camera, e nest.Event) {
 	now := time.Now()
@@ -267,19 +300,25 @@ func (r *Recorder) begin(ctx context.Context, cam camera, e nest.Event) {
 		r.mu.Lock()
 		delete(r.active, e.Device)
 		if err != nil && ctx.Err() == nil {
-			r.retryAt[e.Device] = time.Now().Add(cooldown)
-			r.fails[e.Device]++
-			r.failed[e.Device] = cam.Name + ": " + err.Error()
+			if r.on {
+				r.retryAt[e.Device] = time.Now().Add(cooldown)
+				r.fails[e.Device]++
+				r.failed[e.Device] = cam.Name + ": " + err.Error()
+			}
 			r.log.Error("clip failed", "camera", cam.Name, "err", err)
 		} else if err == nil {
 			delete(r.failed, e.Device)
 			delete(r.fails, e.Device)
 			r.log.Info("clip saved", "camera", cam.Name, "path", path, "clip_starts_after_event", span.start.Sub(e.At).Round(100*time.Millisecond))
-			if s.next != nil && ctx.Err() == nil {
+			if s.next != nil && ctx.Err() == nil && r.on {
 				r.begin(ctx, cam, *s.next)
 			}
 		}
+		off := !r.on
 		r.mu.Unlock()
+		if off {
+			r.keepWarm() // the stream was only still open for this clip
+		}
 		r.changed()
 	}()
 	r.log.Info("recording", "camera", cam.Name, "trigger", e.Trigger, "event_arrived_after", now.Sub(e.At).Round(100*time.Millisecond))
@@ -512,7 +551,7 @@ func (r *Recorder) Status() Status {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	st := Status{State: Connecting, Cameras: len(r.cams), Offline: r.problem, SignIn: r.signIn,
+	st := Status{State: Connecting, On: r.on, Cameras: len(r.cams), Offline: r.problem, SignIn: r.signIn,
 		Failing: map[string]string{}, Heard: map[string]time.Time{}}
 	for id, c := range r.cams {
 		if r.fails[id] >= 2 {

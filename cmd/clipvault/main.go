@@ -125,6 +125,14 @@ func run(log *slog.Logger) error {
 			return fmt.Errorf("nest: %w", err)
 		}
 		rec = newRecorder(cfg, dir, tools, box, broker, log)
+		on, err := db.Setting(ctx, recorder.Setting)
+		if err != nil {
+			return err
+		}
+		rec.SetRecording(on == "1")
+		if on != "1" {
+			log.Info("recording events is off: turn it on at the top of the page")
+		}
 		go func() { defer close(recDone); rec.Run(ctx) }()
 	} else {
 		close(recDone)
@@ -137,7 +145,7 @@ func run(log *slog.Logger) error {
 	go k.limit(ctx, newClips(ctx, broker))
 	go k.clean(ctx)
 	monitor := &health.Monitor{
-		Checks: []func(context.Context) []health.Problem{k.storage, k.cameras, googleClips(gsync)}, Store: db, Log: log,
+		Checks: []func(context.Context) []health.Problem{k.storage, k.cameras, googleClips(gsync, rec.Status)}, Store: db, Log: log,
 		Changed: func() { broker.Publish(events.Event{Kind: events.Status}) },
 	}
 	if cfg.Alerts.Enabled() {

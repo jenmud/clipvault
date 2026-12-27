@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -19,7 +20,10 @@ import (
 	"clipvault/internal/store"
 )
 
-type fakeLive struct{ stopped string }
+type fakeLive struct {
+	stopped   string
+	recording bool
+}
 
 func (f *fakeLive) LiveCameras() []recorder.LiveCamera {
 	return []recorder.LiveCamera{{Key: "front_door", Name: "Front <Door>", OK: true}, {Key: "yard", Name: "Yard"}}
@@ -38,6 +42,7 @@ func (f *fakeLive) StartLive(_ context.Context, cam, offer string) (string, stri
 func (f *fakeLive) ExtendLive(_ context.Context, _, session string) (string, error) {
 	return session + "+", nil
 }
+func (f *fakeLive) SetRecording(on bool) { f.recording = on }
 func (f *fakeLive) StopLive(ctx context.Context, _, session string) error {
 	f.stopped = session
 	return ctx.Err()
@@ -116,5 +121,59 @@ func TestLive(t *testing.T) {
 	cancel()
 	if code, _ := do(s, gone, "POST", "/live/front_door/stop", `{"session":"s1"}`); code != 200 || f.stopped != "s1" {
 		t.Error("stop", code, f.stopped)
+	}
+}
+
+func TestRecordingSwitch(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	f, ctx := &fakeLive{}, context.Background()
+	state := recorder.Listening
+	s := New(config.Config{Auth: true, PageSize: 5}, st, events.NewBroker(), nil, auth.New(st),
+		func() recorder.Status { return recorder.Status{State: state, On: f.recording, Cameras: 2} },
+		func() []health.Problem { return nil }, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s.Live = f
+	as := func(u store.User, h http.HandlerFunc, method, path string) (int, string) {
+		w := httptest.NewRecorder()
+		h(w, httptest.NewRequest(method, path, nil).WithContext(context.WithValue(ctx, userKey{}, u)))
+		return w.Code, w.Body.String()
+	}
+	admin, guest := store.User{Name: "a", Admin: true}, store.User{Name: "g"}
+	flip := s.admin(s.recording)
+
+	if _, body := as(admin, s.home, "GET", "/"); !strings.Contains(body, `aria-checked="false"`) || !strings.Contains(body, "Recording is off") {
+		t.Error("not shown as off")
+	}
+	if code, _ := as(guest, flip, "POST", "/recording?on=1"); code != 403 || f.recording {
+		t.Error("someone who is no admin switched it", code)
+	}
+	if _, body := as(guest, s.home, "GET", "/"); strings.Contains(body, "/recording?on=") || !strings.Contains(body, "Recording is off") {
+		t.Error("the page of someone who is no admin")
+	}
+	if code, _ := as(admin, flip, "POST", "/recording"); code != 400 {
+		t.Error("without a choice", code)
+	}
+	for _, on := range []string{"1", "0", "1"} {
+		if code, _ := as(admin, flip, "POST", "/recording?on="+on); code != 204 || f.recording != (on == "1") {
+			t.Error("switching to", on, code)
+		}
+		if v, _ := st.Setting(ctx, recorder.Setting); v != on {
+			t.Errorf("saved %q, want %q", v, on)
+		}
+	}
+	if _, body := as(admin, s.home, "GET", "/"); !strings.Contains(body, `aria-checked="true"`) || !strings.Contains(body, "Listening to 2 cameras") {
+		t.Error("not shown as on")
+	}
+	state = recorder.Off // no Nest settings: nothing to switch
+	if _, body := as(admin, s.home, "GET", "/"); strings.Contains(body, "/recording?on=") {
+		t.Error("a switch without cameras")
+	}
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, httptest.NewRequest("POST", "/recording?on=0", nil))
+	if w.Code != 401 || !f.recording {
+		t.Error("switched without signing in", w.Code)
 	}
 }

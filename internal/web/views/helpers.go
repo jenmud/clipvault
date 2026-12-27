@@ -95,6 +95,13 @@ func keepAction(c store.Clip) string {
 	return "@post('/clips/" + id(c.ID) + "/keep?on=" + on + "')"
 }
 
+func recordAction(on bool) string {
+	if on {
+		return "@post('/recording?on=0')"
+	}
+	return "@post('/recording?on=1')"
+}
+
 func deleteAction(c store.Clip) string { return "@post('/clips/" + id(c.ID) + "/delete')" }
 
 func storageHint(p schedule.Plan) string {
@@ -486,6 +493,9 @@ func statusText(s recorder.Status) string {
 		return "Recording " + strings.Join(s.Active, ", ")
 	case recorder.Failed:
 		return s.Problem
+	}
+	if !s.On {
+		return "Recording is off"
 	}
 	return "Listening to " + plural(s.Cameras, "camera")
 }
